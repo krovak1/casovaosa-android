@@ -11,7 +11,7 @@ Kde jsem byl den po dni, na mapě OpenStreetMap a s vlastními fotkami. Telefon 
 ## Sestavení
 - `scripts/build-apk.sh release` nebo `scripts\build-apk.bat release` (Android SDK si skript stáhne)
 - `scripts/apk-bez-sdk.sh` jen z balíčků Ubuntu, bez SDK
-- GitHub Actions při každém nahrání; tag `v*` vytvoří vydání (`./"nahraj na git.sh" --vydani`)
+- **`./vse.sh`** (Windows `vse.bat`) nahraje změny, nastaví klíč, spustí zkoušky a zveřejní vydání
 
 Aby šly nové verze instalovat přes staré, musí mít stejný podpis. Do Settings › Secrets › Actions vložte `KEYSTORE_BASE64` (`base64 -w0 casova-osa-podpis.jks`), `KEYSTORE_PASSWORD` a `KEY_ALIAS` (`casovaosa`). Klíč ani heslo do repozitáře nepatří.
 
