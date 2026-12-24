@@ -83,6 +83,11 @@ final class Phone implements Core.Host {
     }
 
     @Override public void open(String url) { go(new Intent(Intent.ACTION_VIEW, Uri.parse(url)), "V telefonu není prohlížeč, který by odkaz otevřel."); }
+    @Override public void waitBack(AtomicBoolean cancel) {
+        for (int i = 0; i < 3000 && !cancel.get() && !MainActivity.visible; i++) Cloud.sleep(200);
+        Cloud.sleep(300);
+    }
+    @Override public String webLogin(String url) { MainActivity a = MainActivity.current; return a == null ? null : a.webLogin(url); }
     @Override public void openLocation() { go(new Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS), "Nastavení polohy se nepodařilo otevřít."); }
     @Override public void openPhoto(Map<String, Object> ref) {
         go(new Intent(Intent.ACTION_VIEW).setDataAndType(uri(ref), Json.yes(ref.get("video")) ? "video/*" : "image/*").addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION), "Fotku není čím otevřít.");

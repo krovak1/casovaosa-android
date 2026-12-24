@@ -10,7 +10,6 @@ import java.io.OutputStream;
 import java.net.InetAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
-import java.net.SocketTimeoutException;
 import java.net.URL;
 import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
@@ -31,7 +30,13 @@ import org.xml.sax.helpers.DefaultHandler;
 
 /** OneDrive, pCloud a vlastní server WebDAV. Registrace aplikací patří Marku Chromému a jsou bez tajného klíče. */
 abstract class Cloud {
-    interface Opener { void open(String url); }
+    interface Opener {
+        void open(String url);
+        /** Počká, až se uživatel vrátí z prohlížeče. Aplikaci na pozadí totiž Android může odříznout od internetu. */
+        void waitBack(AtomicBoolean cancel);
+        /** Přihlášení ve vlastním okně aplikace. Vrací adresu localhost, na kterou se stránka vrátila, null = zavřeno. */
+        String webLogin(String url);
+    }
     interface Tick { void hit(); }
 
     static final String JS = "application/json";
@@ -75,13 +80,43 @@ abstract class Cloud {
 
     interface MakeUrl { String of(int port, String state); }
 
-    private static final String PAGE = "<!doctype html><html lang=cs><meta charset=utf-8><meta name=viewport content='width=device-width'><title>Časová osa</title>"
-        + "<body style='font:18px sans-serif;background:#0d1014;color:#e8ebf0;display:grid;place-items:center;height:90vh;text-align:center;margin:0'><div><h2 id=m>Dokončuji přihlášení…</h2>"
-        + "<p><a style='color:#2dd4bf;font-size:20px' href='casovaosa://zpet'>Zpět do Časové osy</a></div>"
-        + "<script>var q=location.hash.slice(1)||location.search.slice(1);history.replaceState(null,'','/');fetch('/cb',{method:'POST',body:q}).then(function(r){"
-        + "document.getElementById('m').textContent=r.ok?'Hotovo, cloud je připojený.':'Přihlášení se nepovedlo.'}).catch(function(){document.getElementById('m').textContent='Přihlášení se nepodařilo předat aplikaci.'})</script>";
+    private static String page(String text, String script) {
+        return "<!doctype html><html lang=cs><meta charset=utf-8><meta name=viewport content='width=device-width'><title>Časová osa</title>"
+            + "<body style='font:18px sans-serif;background:#0d1014;color:#e8ebf0;display:grid;place-items:center;height:90vh;text-align:center;margin:0'><div><h2>" + text
+            + "</h2><p><a style='display:inline-block;background:#14b8a6;color:#fff;text-decoration:none;border-radius:10px;padding:14px 22px;font-size:19px' href='casovaosa://zpet'>Vrátit se do Časové osy</a></div><script>" + script + "</script>";
+    }
 
-    /** Otevře přihlášení a počká na odpověď na adrese localhost v tomhle zařízení. Vrací údaje a pod klíčem „port“ použitý port. */
+    static Map<String, String> params(String q) throws IOException {
+        Map<String, String> m = new HashMap<>();
+        if (q != null) for (String kv : q.split("&")) {
+            int i = kv.indexOf('=');
+            if (i > 0) try { m.put(kv.substring(0, i), URLDecoder.decode(kv.substring(i + 1), "UTF-8")); } catch (IllegalArgumentException ignored) { }
+        }
+        return m;
+    }
+
+    private static boolean ours(Map<String, String> q, String state) {
+        String st = q.get("state");
+        return st != null && MessageDigest.isEqual(st.getBytes(StandardCharsets.UTF_8), state.getBytes(StandardCharsets.UTF_8)) && (q.containsKey("code") || q.containsKey("access_token") || q.containsKey("error"));
+    }
+
+    private static Map<String, String> checked(Map<String, String> q, int port) throws CloudError {
+        if (q.containsKey("error")) throw new CloudError(q.get("error_description") != null ? q.get("error_description") : "Přístup nebyl povolen.");
+        q.put("port", "" + port);
+        return q;
+    }
+
+    /** Přihlášení přímo v aplikaci: nepotřebuje prohlížeč ani čekání na pozadí. */
+    static Map<String, String> appLogin(MakeUrl mk, Opener open) throws IOException {
+        String state = rnd(16), u = open.webLogin(mk.of(53682, state));
+        if (u == null) throw new CloudError("Přihlášení bylo zrušeno.");
+        int i = u.indexOf('#') >= 0 && u.indexOf("access_token") > u.indexOf('#') ? u.indexOf('#') : u.indexOf('?');
+        Map<String, String> q = params(i < 0 ? "" : u.substring(i + 1).split("#")[0]);
+        if (!ours(q, state)) throw new CloudError("Přihlášení vrátilo neplatnou odpověď.");
+        return checked(q, 53682);
+    }
+
+    /** Otevře přihlášení v prohlížeči a počká na odpověď na adrese localhost v tomhle zařízení. Vrací údaje a pod klíčem „port“ použitý port. */
     static Map<String, String> browserLogin(int port, MakeUrl mk, Opener open, AtomicBoolean cancel, int seconds) throws IOException {
         String state = rnd(16);
         ServerSocket srv;
@@ -93,47 +128,48 @@ abstract class Cloud {
             long end = System.currentTimeMillis() + seconds * 1000L;
             while (true) {
                 if (cancel.get()) throw new CloudError("Přihlášení bylo zrušeno.");
-                if (System.currentTimeMillis() > end) throw new CloudError("Přihlášení nebylo dokončeno včas.");
+                if (System.currentTimeMillis() > end) throw new CloudError("Prohlížeč přihlášení nepředal. Zkuste „Přihlásit v aplikaci“.");
                 Map<String, String> q;
-                try (Socket s = srv.accept()) { s.setSoTimeout(4000); q = answer(s, state); }
-                catch (SocketTimeoutException e) { continue; }
-                catch (IOException | RuntimeException e) { continue; }          // rozbité spojení prohlížeče nevadí, přijde další
-                if (q == null) continue;
-                if (q.containsKey("error")) throw new CloudError(q.get("error_description") != null ? q.get("error_description") : "Přístup nebyl povolen.");
-                q.put("port", "" + srv.getLocalPort());
-                return q;
+                try (Socket s = srv.accept()) { s.setSoTimeout(2000); q = answer(s, state); }
+                catch (IOException | RuntimeException e) { continue; }          // vypršení čekání nebo rozbité spojení, přijde další
+                if (q != null) return checked(q, srv.getLocalPort());
             }
         } finally { srv.close(); }
     }
 
+    /** Údaje se berou rovnou z adresy. Jen pCloud je dává za znak #, ten prohlížeč neposílá, a tak ho předá skript. */
     private static Map<String, String> answer(Socket s, String state) throws IOException {
         InputStream in = new java.io.BufferedInputStream(s.getInputStream());
         String[] l = Net.line(in).split(" ");
-        int len = 0;
-        for (String x = Net.line(in); !x.isEmpty(); x = Net.line(in)) if (x.toLowerCase(java.util.Locale.ROOT).startsWith("content-length:")) len = Math.min(20000, Integer.parseInt(x.substring(15).trim()));
-        Map<String, String> q = null;
-        int code = 404;
-        String body = "";
-        if (l[0].equals("GET") && (l[1].equals("/") || l[1].startsWith("/?"))) { code = 200; body = PAGE; }
-        else if (l[0].equals("POST") && l[1].equals("/cb")) {
-            q = new HashMap<>();
-            for (String kv : new String(Net.all(in, len), StandardCharsets.UTF_8).split("&")) { int i = kv.indexOf('='); if (i > 0) q.put(kv.substring(0, i), URLDecoder.decode(kv.substring(i + 1), "UTF-8")); }
-            String st = q.get("state");
-            boolean ok = st != null && MessageDigest.isEqual(st.getBytes(StandardCharsets.UTF_8), state.getBytes(StandardCharsets.UTF_8));
-            code = ok ? 200 : 400;
-            if (!ok) q = null;
-        }
-        byte[] b = body.getBytes(StandardCharsets.UTF_8);
-        OutputStream o = s.getOutputStream();
-        o.write(("HTTP/1.1 " + code + " X\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: " + b.length + "\r\nConnection: close\r\n\r\n").getBytes(StandardCharsets.UTF_8));
-        o.write(b);
-        o.flush();
-        return q;
+        try { while (!Net.line(in).isEmpty()) { } } catch (IOException ignored) { }
+        String path = l.length > 1 && l[0].equals("GET") ? l[1] : "/ne";
+        int i = path.indexOf('?');
+        String p = i < 0 ? path : path.substring(0, i);
+        Map<String, String> q = p.equals("/") || p.equals("/cb") ? params(i < 0 ? "" : path.substring(i + 1)) : new HashMap<String, String>();
+        boolean ok = ours(q, state), root = !ok && p.equals("/") && i < 0;
+        byte[] b = (ok ? page(q.containsKey("error") ? "Přihlášení se nepovedlo." : "Skoro hotovo. Vraťte se do aplikace, připojení se tam dokončí.", "history.replaceState(null,'','/hotovo');location.href='casovaosa://zpet'")
+            : root ? page("Dokončuji přihlášení…", "if(location.hash.length>1)location.replace('/cb?'+location.hash.slice(1))") : "").getBytes(StandardCharsets.UTF_8);
+        try {
+            OutputStream o = s.getOutputStream();
+            o.write(("HTTP/1.1 " + (ok || root ? "200 OK" : "404 Not Found") + "\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: " + b.length
+                + "\r\nCache-Control: no-store\r\nReferrer-Policy: no-referrer\r\nConnection: close\r\n\r\n").getBytes(StandardCharsets.UTF_8));
+            o.write(b);
+            o.flush();
+        } catch (IOException e) { if (!ok) throw e; }           // odpověď už máme, stránka není podstatná
+        return ok ? q : null;
+    }
+
+    interface Call<T> { T run() throws IOException; }
+
+    /** Po návratu z prohlížeče může chvíli trvat, než systém aplikaci zase pustí k internetu. */
+    static <T> T patient(Call<T> c, AtomicBoolean cancel) throws IOException {
+        for (int n = 0; ; n++) try { return c.run(); } catch (CloudError e) { if (e.code != 0 || n >= 8 || cancel.get()) throw e; sleep(1500); }
     }
 
     // ================================================================ OneDrive
     static final class OneDrive extends Cloud {
-        static final String CLIENT = "e42f2a6e-a6ac-4eb8-8a51-2e8083291ecc", AUTH = "https://login.microsoftonline.com/common/oauth2/v2.0", SCOPE = "Files.ReadWrite offline_access";
+        static String AUTH = "https://login.microsoftonline.com/common/oauth2/v2.0";
+        static final String CLIENT = "e42f2a6e-a6ac-4eb8-8a51-2e8083291ecc", SCOPE = "Files.ReadWrite offline_access";
         static String GRAPH = "https://graph.microsoft.com/v1.0";
         private static final int CHUNK = 16 * 327680;
         String access;
@@ -141,16 +177,22 @@ abstract class Cloud {
 
         OneDrive(File dir) { super("od", "OneDrive", true, dir); }
 
-        void login(Opener open, AtomicBoolean cancel) throws IOException {
+        void login(boolean app, Opener open, final AtomicBoolean cancel) throws IOException {
             final String ver = rnd(48), ch;
             try { ch = b64(MessageDigest.getInstance("SHA-256").digest(ver.getBytes(StandardCharsets.UTF_8))); } catch (java.security.NoSuchAlgorithmException e) { throw new IOException(e); }
-            Map<String, String> q = browserLogin(0, new MakeUrl() { public String of(int port, String state) {
+            MakeUrl mk = new MakeUrl() { public String of(int port, String state) {
                 return AUTH + "/authorize?" + Net.form("client_id", CLIENT, "response_type", "code", "redirect_uri", "http://localhost:" + port, "response_mode", "query", "scope", SCOPE,
                     "state", state, "code_challenge", ch, "code_challenge_method", "S256", "prompt", "select_account");
-            } }, open, cancel, 300);
-            Map<String, Object> t = token("grant_type", "authorization_code", "code", "" + q.get("code"), "redirect_uri", "http://localhost:" + q.get("port"), "code_verifier", ver);
+            } };
+            final Map<String, String> q = app ? appLogin(mk, open) : browserLogin(0, mk, open, cancel, 600);
+            open.waitBack(cancel);
+            Map<String, Object> t = patient(new Call<Map<String, Object>>() { public Map<String, Object> run() throws IOException {
+                return token("grant_type", "authorization_code", "code", "" + q.get("code"), "redirect_uri", "http://localhost:" + q.get("port"), "code_verifier", ver);
+            } }, cancel);
+            if (t.get("refresh_token") == null) throw new CloudError("Microsoft nevrátil trvalé přihlášení.");
             save(Json.obj("refresh", t.get("refresh_token"), "user", ""));
-            Map<String, Object> u = Json.map(Json.map(api("/me/drive?$select=owner").get("owner")).get("user"));
+            Map<String, Object> u = Json.obj();
+            try { u = Json.map(Json.map(api("/me/drive?$select=owner").get("owner")).get("user")); } catch (CloudError ignored) { }      // jméno účtu je jen ozdoba
             save(Json.obj("refresh", acc.get("refresh"), "user", u.get("email") != null ? u.get("email") : Json.str(u.get("displayName"))));
         }
 
@@ -276,14 +318,16 @@ abstract class Cloud {
 
         PCloud(File dir) { super("pc", "pCloud", true, dir); }
 
-        void login(Opener open, AtomicBoolean cancel) throws IOException {
-            Map<String, String> q = browserLogin(53682, new MakeUrl() { public String of(int port, String state) {
+        void login(boolean app, Opener open, final AtomicBoolean cancel) throws IOException {
+            MakeUrl mk = new MakeUrl() { public String of(int port, String state) {
                 return "https://my.pcloud.com/oauth2/authorize?" + Net.form("client_id", CLIENT, "response_type", "token", "redirect_uri", REDIRECT, "state", state);
-            } }, open, cancel, 300);
+            } };
+            Map<String, String> q = app ? appLogin(mk, open) : browserLogin(53682, mk, open, cancel, 600);
+            open.waitBack(cancel);
             String host = q.get("hostname") != null ? q.get("hostname") : "2".equals(q.get("locationid")) ? "eapi.pcloud.com" : "api.pcloud.com";
             if (!host.equals("api.pcloud.com") && !host.equals("eapi.pcloud.com") || q.get("access_token") == null) throw new CloudError("pCloud nevrátil platné přihlášení.");
             save(Json.obj("token", q.get("access_token"), "host", host, "user", ""));
-            try { save(Json.obj("token", q.get("access_token"), "host", host, "user", Json.str(api("userinfo").get("email")))); }
+            try { Map<String, Object> who = patient(new Call<Map<String, Object>>() { public Map<String, Object> run() throws IOException { return api("userinfo"); } }, cancel); save(Json.obj("token", q.get("access_token"), "host", host, "user", Json.str(who.get("email")))); }
             catch (IOException e) { logout(); throw e; }
         }
 

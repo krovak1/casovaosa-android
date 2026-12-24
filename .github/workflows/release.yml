@@ -37,11 +37,12 @@ jobs:
     needs: apk
     runs-on: ubuntu-latest
     timeout-minutes: 30
-    strategy: { fail-fast: false, matrix: { api: [34, 28] } }
+    strategy: { fail-fast: false, matrix: { api: [34, 31] } }
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with: { name: debug }
+      - run: sudo apt-get update -q && sudo apt-get install -y -q imagemagick >/dev/null
       - name: KVM
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules

@@ -2,7 +2,9 @@ package cz.marek.casovaosa;
 
 import android.annotation.SuppressLint;
 import android.app.Activity;
+import android.app.Dialog;
 import android.content.ActivityNotFoundException;
+import android.content.DialogInterface;
 import android.content.Intent;
 import android.content.pm.ApplicationInfo;
 import android.graphics.Color;
@@ -10,6 +12,8 @@ import android.net.Uri;
 import android.os.Bundle;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.WindowManager;
+import android.webkit.CookieManager;
 import android.webkit.JavascriptInterface;
 import android.webkit.RenderProcessGoneDetail;
 import android.webkit.ValueCallback;
@@ -18,6 +22,8 @@ import android.webkit.WebResourceResponse;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
+import android.widget.LinearLayout;
+import android.widget.TextView;
 import android.widget.Toast;
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
@@ -35,6 +41,8 @@ import java.util.concurrent.atomic.AtomicLong;
 /** Okno aplikace: stejné stránky jako na počítači, data dodává Core. Na síť jde z okna jen mapa OpenStreetMap. */
 public final class MainActivity extends Activity {
     static MainActivity current;
+    /** Je okno vidět? Na pozadí Android nemusí pustit aplikaci k internetu. */
+    static volatile boolean visible;
     private static final String HOST = "osa.localhost", BASE = "https://" + HOST + "/";
     private static final String CSP = "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; "
         + "img-src 'self' data: https://tile.openstreetmap.org; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
@@ -69,6 +77,9 @@ public final class MainActivity extends Activity {
         App.core.autosync(3);
         if (state == null) take(getIntent());
     }
+
+    @Override protected void onResume() { super.onResume(); visible = true; }
+    @Override protected void onPause() { visible = false; super.onPause(); }
 
     @Override protected void onNewIntent(Intent i) { super.onNewIntent(i); take(i); }
 
@@ -119,6 +130,50 @@ public final class MainActivity extends Activity {
         answers.clear();
         runOnUiThread(new Runnable() { @Override public void run() { requestPermissions(p, 2); } });
         waitFor();
+    }
+
+    /** Přihlašovací stránka v samostatném okně, které nemá přístup k datům aplikace. Končí, jakmile se stránka vrátí na localhost. */
+    @SuppressLint("SetJavaScriptEnabled")
+    synchronized String webLogin(final String url) {
+        answers.clear();
+        runOnUiThread(new Runnable() { @Override public void run() {
+            final Dialog d = new Dialog(MainActivity.this, android.R.style.Theme_Material_Light_NoActionBar);
+            LinearLayout box = new LinearLayout(MainActivity.this);
+            box.setOrientation(LinearLayout.VERTICAL);
+            box.setBackgroundColor(Color.WHITE);
+            final TextView at = new TextView(MainActivity.this);
+            int p = (int) (14 * getResources().getDisplayMetrics().density);
+            at.setPadding(p, p, p, p);
+            at.setTextColor(Color.DKGRAY);
+            at.setSingleLine();
+            final WebView w = new WebView(MainActivity.this);
+            w.getSettings().setJavaScriptEnabled(true);
+            w.getSettings().setDomStorageEnabled(true);
+            w.getSettings().setAllowFileAccess(false);
+            w.setWebViewClient(new WebViewClient() {
+                private boolean back(Uri u) {
+                    if (!"localhost".equals(u.getHost())) return false;
+                    answers.offer(u.toString());
+                    d.dismiss();
+                    return true;
+                }
+                public boolean shouldOverrideUrlLoading(WebView v, WebResourceRequest r) { return back(r.getUrl()) || !"https".equals(r.getUrl().getScheme()); }
+                @Override public void onPageStarted(WebView v, String s, android.graphics.Bitmap i) { if (back(Uri.parse(s))) v.stopLoading(); else at.setText("\uD83D\uDD12 " + Uri.parse(s).getHost()); }
+            });
+            box.addView(at);
+            box.addView(w, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1));
+            d.setContentView(box);
+            d.getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
+            d.setOnDismissListener(new DialogInterface.OnDismissListener() { @Override public void onDismiss(DialogInterface x) {
+                answers.offer(NOTHING);         // zavřeno tlačítkem zpět; po úspěchu už odpověď ve frontě je
+                w.destroy();
+                CookieManager.getInstance().removeAllCookies(null);
+            } });
+            d.show();
+            w.loadUrl(url);
+        } });
+        Object r = waitFor();
+        return r instanceof String ? (String) r : null;
     }
 
     private Object waitFor() { try { return answers.take(); } catch (InterruptedException e) { return NOTHING; } }

@@ -121,7 +121,7 @@ final class Net {
             }
             return r;
         } catch (CloudError e) { throw e;
-        } catch (IOException e) { throw new CloudError("Nepodařilo se připojit k internetu nebo ke cloudu.");
+        } catch (IOException e) { throw new CloudError("Nepodařilo se připojit k internetu nebo ke cloudu (" + e.getClass().getSimpleName() + ").");
         } finally { if (c != null) c.disconnect(); }
     }
 
@@ -172,7 +172,7 @@ final class Net {
             return r;
         } catch (CloudError e) { throw e;
         } catch (javax.net.ssl.SSLException e) { throw new CloudError("Server nemá platný certifikát.");
-        } catch (IOException | NumberFormatException e) { throw new CloudError("K serveru se nejde připojit.");
+        } catch (IOException | NumberFormatException e) { throw new CloudError("K serveru se nejde připojit (" + e.getClass().getSimpleName() + ").");
         } finally { try { s.close(); } catch (IOException ignored) { } }
     }
 

@@ -16,7 +16,7 @@ public final class Pocitac {
     static File saved;
 
     public static void main(String[] a) throws Exception {
-        if (a.length > 2) { Cloud.OneDrive.GRAPH = "http://" + a[2] + "/graph"; Cloud.PCloud.SCHEME = "http"; }
+        if (a.length > 2) { Cloud.OneDrive.GRAPH = "http://" + a[2] + "/graph"; Cloud.OneDrive.AUTH = "http://" + a[2] + "/ms"; Cloud.PCloud.SCHEME = "http"; }
         final File dir = new File(a[0]);
         final Core core = new Core(new Core.Host() {
             public List<Core.Src> pickFiles() { return files; }
@@ -26,6 +26,8 @@ public final class Pocitac {
             public void openPhoto(Map<String, Object> r) { }
             public void openLocation() { }
             public void theme(String n) { }
+            public void waitBack(AtomicBoolean c) { }
+            public String webLogin(String u) { try { HttpURLConnection c = (HttpURLConnection) new URL(u).openConnection(); c.setInstanceFollowRedirects(false); return c.getHeaderField("Location"); } catch (IOException e) { return null; } }
             public void open(String u) { System.err.println("OPEN " + u); }
         }, Jdbc.OPEN, new File(dir, "data"), new File(dir, "cache"), "test");
         final Path web = Paths.get(a[1]);

@@ -242,10 +242,11 @@ final class Core {
             }
             case "login": {
                 final Cloud c = cloud(a);
+                final boolean app = Json.yes(a.get("app"));
                 return start(c instanceof Cloud.Dav ? "dav" : "login", false, new Work() { public String run(Map<String, Object> j) throws IOException {
                     if (c instanceof Cloud.Dav) ((Cloud.Dav) c).login(s(a, "url"), s(a, "user"), s(a, "password"));
-                    else if (c instanceof Cloud.OneDrive) ((Cloud.OneDrive) c).login(host, cancel);
-                    else ((Cloud.PCloud) c).login(host, cancel);
+                    else if (c instanceof Cloud.OneDrive) ((Cloud.OneDrive) c).login(app, host, cancel);
+                    else ((Cloud.PCloud) c).login(app, host, cancel);
                     return c.title + " je připojený. Teď vyberte složku s databází.";
                 } });
             }
