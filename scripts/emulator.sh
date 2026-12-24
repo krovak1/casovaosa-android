@@ -3,8 +3,9 @@
 set -e
 P=cz.marek.casovaosa
 dump() { adb shell uiautomator dump /sdcard/u.xml >/dev/null 2>&1 || true; adb shell cat /sdcard/u.xml 2>/dev/null; }
-has() { for i in $(seq 15); do dump | grep -q "$1" && { echo "✔ vidím: $1"; return 0; }; sleep 2; done; echo "✘ nevidím: $1"; dump | grep -oE 'text="[^"]+"' | head -40; shot; adb logcat -d | grep -E "chromium|AndroidRuntime|$P" | grep -vE "AndroidRuntime: (>>>|Using|Leaving|Calling|Shutting)|nativeloader" | tail -30; exit 1; }
+has() { local i; for i in $(seq 15); do dump | grep -q "$1" && { echo "✔ vidím: $1"; return 0; }; sleep 2; done; echo "✘ nevidím: $1"; dump | grep -oE 'text="[^"]+"' | head -40; shot; adb logcat -d | grep -E "chromium|AndroidRuntime|$P" | grep -vE "AndroidRuntime: (>>>|Using|Leaving|Calling|Shutting)|nativeloader" | tail -30; exit 1; }
 tap() {
+  local i H
   has "text=\"$1\""
   H=$(adb shell wm size | grep -oE '[0-9]+$' | tail -1)
   for i in 1 2 3 4; do
@@ -26,10 +27,12 @@ if [ "$(adb shell getprop ro.build.version.sdk | tr -d '\r')" -lt 33 ]; then
   if grep -A25 "FATAL EXCEPTION" log.txt || grep "chromium.*Uncaught" log.txt; then exit 1; fi
   adb shell pidof $P; exit 0
 fi
-for i in 1 2 3; do
-  tap "Vyzkoušet na ukázce"; sleep 4
-  dump | grep -q "Vyzkoušet na ukázce" || break
-  echo "ukázka se nespustila, pokus $i"; dump | grep -oE 'text="[^"]+"' | tail -4; adb logcat -d | grep -E "chromium|System.err|cz.marek" | tail -8
+# pomalý emulátor může klepnutí spolknout, proto se zkouší znovu, ale jen dokud je tlačítko pořád vidět
+for pokus in 1 2 3; do
+  tap "Vyzkoušet na ukázce"
+  for _ in $(seq 12); do D=$(dump); echo "$D" | grep -q "Mapa přes celou obrazovku" && break 2; sleep 2; done
+  echo "ukázka se po klepnutí neotevřela, pokus $pokus"
+  echo "$D" | grep -q "Vyzkoušet na ukázce" || break
 done
 has "Domov"
 shot
