@@ -16,6 +16,8 @@ tap() {
   done
   echo "✘ nejde klepnout: $1 ($*)"; shot; exit 1
 }
+# počítají se jen pády téhle aplikace, ne nástrojů emulátoru
+spadla() { grep -q "Process: $P" log.txt && grep -B2 -A25 "Process: $P" log.txt; }
 shot() { adb exec-out screencap -p > shot.png; if command -v convert >/dev/null; then echo "SNIMEK $(convert shot.png -resize 480x800 -quality 60 jpg:- | base64 -w0)"; fi; }
 adb install -r debug.apk
 adb logcat -c
@@ -24,7 +26,7 @@ has "Zatím tu nic není"
 # starší WebView nedává nástroji uiautomator obsah stránky po změně, tam stačí, že se aplikace spustí a nespadne
 if [ "$(adb shell getprop ro.build.version.sdk | tr -d '\r')" -lt 33 ]; then
   shot; adb logcat -d > log.txt
-  if grep -A25 "FATAL EXCEPTION" log.txt || grep "chromium.*Uncaught" log.txt; then exit 1; fi
+  if spadla || grep "chromium.*Uncaught" log.txt; then exit 1; fi
   adb shell pidof $P; exit 0
 fi
 # pomalý emulátor může klepnutí spolknout, proto se zkouší znovu, ale jen dokud je tlačítko pořád vidět
@@ -47,6 +49,6 @@ adb shell input keyevent KEYCODE_BACK
 sleep 2
 has "Přihlášení bylo zrušeno"
 adb logcat -d > log.txt
-if grep -A25 "FATAL EXCEPTION" log.txt; then exit 1; fi
+if spadla; then exit 1; fi
 if grep "chromium.*Uncaught" log.txt; then exit 1; fi
 adb shell pidof $P
