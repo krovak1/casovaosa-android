@@ -1,0 +1,10 @@
+.gradle/
+build/
+dist/
+local.properties
+__pycache__/
+*.jks
+*.keystore
+heslo.txt
+*.db
+Timeline*.json

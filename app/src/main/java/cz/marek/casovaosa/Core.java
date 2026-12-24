@@ -1,0 +1,338 @@
+package cz.marek.casovaosa;
+
+import cz.marek.casovaosa.Net.CloudError;
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Timer;
+import java.util.TimerTask;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicBoolean;
+
+/** Vše, co umí aplikace mimo okno. Volání mají stejná jména jako v programu pro počítač, okno je společné. */
+final class Core {
+    /** Soubor vybraný uživatelem. */
+    interface Src { String name(); long size(); InputStream open() throws IOException; }
+
+    /** Co umí jen telefon. Metody pick* čekají na odpověď uživatele, null = zrušeno. */
+    interface Host extends Cloud.Opener {
+        List<Src> pickFiles();
+        OutputStream pickSave(String name, String mime) throws IOException;
+        List<Photos.Pic> phonePhotos(Map<String, Object> job, AtomicBoolean cancel) throws IOException;
+        byte[] phoneThumb(Map<String, Object> ref, boolean big) throws IOException;
+        void openPhoto(Map<String, Object> ref);
+        void openLocation();
+        void theme(String name);
+    }
+
+    /** Hotový text JSON, který se už znovu nepřevádí. */
+    static final class Raw { final String s; Raw(String s) { this.s = s; } }
+
+    private interface Work { String run(Map<String, Object> job) throws IOException; }
+
+    final Conf conf;
+    final Store db;
+    final Map<String, Cloud> svc = new LinkedHashMap<>();
+    private final Host host;
+    private final File dir, cache, thumbs;
+    private final String version;
+    volatile Map<String, Object> job = Json.obj("id", 0L, "on", false);
+    private final AtomicBoolean cancel = new AtomicBoolean();
+    private final Timer timer = new Timer(true);
+    private TimerTask pending;
+    private long lastNom;
+
+    Core(Host host, Sql.Opener sql, File dir, File cache, String version) {
+        this.host = host; this.dir = dir; this.cache = cache; this.version = version;
+        dir.mkdirs();
+        thumbs = new File(cache, "nahledy");
+        thumbs.mkdirs();
+        conf = new Conf(dir);
+        db = new Store(sql, new File(dir, Conf.CLOUD_FILE));
+        for (Cloud c : new Cloud[]{new Cloud.OneDrive(dir), new Cloud.PCloud(dir), new Cloud.Dav(dir)}) svc.put(c.id, c);
+    }
+
+    // ---------------------------------------------------------------- úlohy na pozadí
+    private synchronized Object start(final String kind, boolean quiet, final Work w) throws CloudError {
+        if (Json.yes(job.get("on"))) { if (quiet) return null; throw new CloudError("Ještě běží předchozí úloha."); }
+        cancel.set(false);
+        final Map<String, Object> j = new ConcurrentHashMap<>();
+        j.putAll(Json.obj("id", Json.lng(job.get("id")) + 1, "on", true, "kind", kind, "quiet", quiet, "f", 0.0));
+        job = j;
+        Thread t = new Thread("uloha-" + kind) { @Override public void run() {
+            try { String m = w.run(j); j.put("msg", m == null ? "" : m); j.put("ok", true); }
+            catch (IOException e) { j.put("error", e.getMessage() == null ? "Úlohu se nepodařilo dokončit." : e.getMessage()); }
+            catch (OutOfMemoryError e) { j.put("error", "Na tak velký soubor nestačí paměť telefonu."); }
+            catch (RuntimeException e) { e.printStackTrace(); j.put("error", "Neočekávaná chyba: " + e); }
+            j.put("on", false);
+            if (j.containsKey("ok") && (kind.equals("import") || kind.equals("scan"))) autosync(4);
+        } };
+        t.start();
+        return Json.obj("job", j.get("id"));
+    }
+
+    /** Po změně a po spuštění se databáze sama synchronizuje s vybraným cloudem. */
+    synchronized void autosync(int delay) {
+        final String sid = Json.str(conf.load().get("autosync"));
+        Cloud c = svc.get(sid);
+        if (c == null || !c.logged() || Json.yes(db.get("demo"))) return;
+        if (pending != null) pending.cancel();
+        timer.schedule(pending = new TimerTask() { @Override public void run() {
+            try { if (start("sync", true, new Work() { public String run(Map<String, Object> j) throws IOException { return sync(sid); } }) == null) autosync(15); } catch (CloudError ignored) { }
+        } }, delay * 1000L);
+    }
+
+    private void noDemo() throws IOException { if (Json.yes(db.get("demo"))) db.wipe(); }
+
+    private String importFiles(List<Src> files, final Map<String, Object> j) throws IOException {
+        noDemo();
+        int n = 0;
+        final int all = files.size();
+        List<String> bad = new ArrayList<>();
+        for (int i = 0; i < all; i++) {
+            Src f = files.get(i);
+            j.put("name", f.name());
+            final int at = i;
+            File tmp = new File(cache, "import.tmp");
+            try {
+                byte[] h = new byte[15];
+                try (InputStream in = f.open()) { int k = 0, x; while (k < 15 && (x = in.read(h, k, 15 - k)) > 0) k += x; }
+                if (new String(h, StandardCharsets.ISO_8859_1).equals("SQLite format 3")) {
+                    try (InputStream in = f.open(); OutputStream o = new FileOutputStream(tmp)) { Net.copy(in, o, Long.MAX_VALUE); }
+                    n += db.mergeFile(tmp);
+                    db.touch();
+                } else {
+                    java.util.TreeMap<Integer, Geo.Day> days;
+                    try (InputStream in = f.open()) { days = Geo.parse(in, f.size(), new Geo.Progress() { public void at(double x) { j.put("f", (at + .6 * Math.min(1, x)) / all); } }); }
+                    n += db.addDays(days, new Geo.Progress() { public void at(double x) { j.put("f", (at + .6 + .4 * x) / all); } });
+                }
+            } catch (Geo.FormatError e) { bad.add(f.name() + ": " + e.getMessage());
+            } catch (IOException | SecurityException e) { bad.add(f.name() + ": soubor nejde otevřít");
+            } finally { tmp.delete(); }
+        }
+        if (!bad.isEmpty() && bad.size() == all) throw new Geo.FormatError(bad.get(0));
+        return (n > 0 ? "Načteno, nových nebo změněných dnů: " + n + "." : "Všechno už v databázi bylo.") + (bad.isEmpty() ? "" : " Přeskočeno souborů: " + bad.size() + " (" + bad.get(0) + ")");
+    }
+
+    Object importNow(final List<Src> files) throws CloudError {
+        return start("import", false, new Work() { public String run(Map<String, Object> j) throws IOException { return importFiles(files, j); } });
+    }
+
+    private String scan(String src, String path, Map<String, Object> j) throws IOException {
+        Photos.Found f = src.equals("phone") ? Photos.finish(host.phonePhotos(j, cancel)) : Photos.scanCloud(svc.get(src), path, j, cancel, cache);
+        noDemo();
+        db.setPhotos(src, f.items);
+        conf.sub("folders", src, src.equals("phone") ? "všechny v telefonu" : path);
+        int g = 0;
+        for (Photos.Pic p : f.items) if (p.la != null) g++;
+        return "Fotek a videí: " + f.items.size() + ", z toho s polohou: " + g + "." + (f.skipped > 0 ? " Přeskočeno bez data nebo snímků obrazovky: " + f.skipped + "." : "");
+    }
+
+    /** Stáhne databázi z cloudu, pokud ji mezitím změnilo jiné zařízení, sloučí ji a vlastní změny nahraje zpátky. */
+    String sync(String sid) throws IOException {
+        noDemo();
+        Cloud s = svc.get(sid);
+        String folder = conf.dir(sid), path = Cloud.join(folder, Conf.CLOUD_FILE), rev = s.stat(path);
+        if (rev == null && db.empty()) throw new CloudError("V této složce databáze není a v aplikaci zatím nejsou žádná data. Vyberte složku, kam ji uložil počítač.");
+        File tmp = new File(cache, "sync.tmp");
+        int n = 0;
+        try {
+            boolean need = rev == null || Json.num(db.get("dirty")) > Json.num(db.get("synced-" + sid));
+            if (rev != null && !rev.equals(db.get("rev-" + sid))) {
+                s.download(path, tmp);
+                n = db.mergeFile(tmp);
+                if (n > 0) db.touch();
+            }
+            double t = Store.now();
+            if (need) { db.snapshot(tmp); rev = s.upload(folder, Conf.CLOUD_FILE, tmp); }
+            db.set("synced-" + sid, t);
+            db.set("rev-" + sid, rev);
+            db.set("last-" + sid, Store.now());
+        } finally { tmp.delete(); new File(cache, "sync.tmp-journal").delete(); }
+        return "Databáze je synchronizovaná, cloud: " + s.title + "." + (n > 0 ? " Z cloudu přibylo nebo se změnilo dnů: " + n + "." : "");
+    }
+
+    // ---------------------------------------------------------------- fotky
+    byte[] image(String id, boolean big) throws IOException {
+        Object[] p = db.photo(id);
+        if (p == null) return null;
+        String src = (String) p[0];
+        Map<String, Object> ref = Json.map(Json.parse((String) p[2]));
+        if (src.equals("demo")) return Demo.picture(id).getBytes(StandardCharsets.UTF_8);
+        File f;
+        try { f = new File(thumbs, Cloud.b64(MessageDigest.getInstance("SHA-256").digest((id + "|" + ref.get("hash") + "|" + big).getBytes(StandardCharsets.UTF_8)))); } catch (java.security.NoSuchAlgorithmException e) { throw new IOException(e); }
+        if (f.exists()) { f.setLastModified(System.currentTimeMillis()); try (InputStream in = new java.io.FileInputStream(f)) { return Net.all(in, 40_000_000); } }
+        byte[] b = src.equals("phone") ? host.phoneThumb(ref, big) : svc.containsKey(src) ? svc.get(src).thumb(ref, big) : null;
+        if (b != null) {
+            File t = new File(thumbs, "t" + Cloud.rnd(6));
+            try (OutputStream o = new FileOutputStream(t)) { o.write(b); }
+            t.renameTo(f);
+        }
+        return b;
+    }
+
+    /** Náhledy nejvýš 300 MB, nejdéle nepoužité zmizí. */
+    void trim() {
+        File[] l = thumbs.listFiles();
+        if (l == null) return;
+        long sum = 0;
+        final Map<File, Long> at = new HashMap<>();
+        for (File f : l) { sum += f.length(); at.put(f, f.lastModified()); }
+        java.util.Arrays.sort(l, new java.util.Comparator<File>() { public int compare(File a, File b) { return Long.compare(at.get(a), at.get(b)); } });
+        for (int i = 0; i < l.length && sum > 300_000_000; i++) { sum -= l[i].length(); l[i].delete(); }
+    }
+
+    // ---------------------------------------------------------------- volání z okna
+    /** Vrací text JSON {ok: …} nebo {error: …}. */
+    String call(String name, String args) {
+        try {
+            Object r = run(name, Json.map(Json.parse(args)));
+            return r instanceof Raw ? "{\"ok\":" + ((Raw) r).s + "}" : Json.write(Json.obj("ok", r));
+        } catch (IOException e) { return Json.write(Json.obj("error", e.getMessage() == null ? "Nepodařilo se." : e.getMessage(), "code", e instanceof CloudError ? (long) ((CloudError) e).code : 0L));
+        } catch (RuntimeException e) { e.printStackTrace(); return Json.write(Json.obj("error", "Neočekávaná chyba: " + e)); }
+    }
+
+    private static String s(Map<String, Object> a, String k) { return Json.str(a.get(k)); }
+
+    private Cloud cloud(Map<String, Object> a) throws CloudError { Cloud c = svc.get(s(a, "src")); if (c == null) throw new CloudError("Neznámý cloud."); return c; }
+
+    private static String trim(String p) { return p.replaceAll("^/+|/+$", ""); }
+
+    private Object run(String name, final Map<String, Object> a) throws IOException {
+        switch (name) {
+            case "state": {
+                Map<String, Object> m = conf.load(), c = Json.obj();
+                for (Cloud x : svc.values()) c.put(x.id, Json.obj("title", x.title, "on", x.logged(), "user", x.a("user"), "last", db.get("last-" + x.id), "photos", x.hasPhotos, "dir", conf.dir(x.id)));
+                m.put("version", version);
+                m.put("demo", Json.yes(db.get("demo")));
+                m.put("counts", db.counts());
+                m.put("cloud", c);
+                m.put("local", Json.obj("key", "phone", "title", "Tento telefon", "sub", "fotky uložené v telefonu"));
+                return m;
+            }
+            case "job": return new HashMap<>(job);
+            case "cancel": cancel.set(true); return null;
+            case "days": return new Raw(db.overview());
+            case "day": {
+                int d = (int) Json.num(a.get("d"));
+                Geo.Day r = db.day(d);
+                if (r == null) r = new Geo.Day();
+                return Json.obj("segs", r.segs, "track", Geo.track(d, r));
+            }
+            case "name": db.name(s(a, "key"), Json.num(a.get("la")), Json.num(a.get("lo")), (String) a.get("name"), null); autosync(20); return null;
+            case "address": return address(a);
+            case "import": { List<Src> f = host.pickFiles(); return f == null || f.isEmpty() ? null : importNow(f); }
+            case "demo": if (!db.empty()) throw new CloudError("Ukázka jde zapnout jen v prázdné aplikaci."); Demo.fill(db); return null;
+            case "wipe": {
+                conf.set("autosync", "");
+                conf.set("folders", Json.obj());
+                db.wipe();
+                File[] l = thumbs.listFiles();
+                if (l != null) for (File f : l) f.delete();
+                return null;
+            }
+            case "login": {
+                final Cloud c = cloud(a);
+                return start(c instanceof Cloud.Dav ? "dav" : "login", false, new Work() { public String run(Map<String, Object> j) throws IOException {
+                    if (c instanceof Cloud.Dav) ((Cloud.Dav) c).login(s(a, "url"), s(a, "user"), s(a, "password"));
+                    else if (c instanceof Cloud.OneDrive) ((Cloud.OneDrive) c).login(host, cancel);
+                    else ((Cloud.PCloud) c).login(host, cancel);
+                    return c.title + " je připojený. Teď vyberte složku s databází.";
+                } });
+            }
+            case "logout": cloud(a).logout(); if (s(a, "src").equals(conf.load().get("autosync"))) conf.set("autosync", ""); return null;
+            case "folders": {
+                String p = trim(s(a, "path"));
+                Cloud c = cloud(a);
+                return Json.obj("dirs", c.folders(p), "db", Json.yes(a.get("db")) && c.stat(Cloud.join(p, Conf.CLOUD_FILE)) != null);
+            }
+            case "mkdir": {
+                String n = s(a, "name").trim().replaceAll("^\\.+|\\.+$", "");
+                if (n.isEmpty() || n.matches(".*[\"*:<>?/\\\\|].*")) throw new CloudError("Název složky je prázdný nebo obsahuje nepovolené znaky.");
+                String p = Cloud.join(trim(s(a, "path")), n);
+                cloud(a).mkdir(p);
+                return p;
+            }
+            case "scan": {
+                final String src = s(a, "src");
+                if (!src.equals("phone")) cloud(a);
+                return start("scan", false, new Work() { public String run(Map<String, Object> j) throws IOException { return scan(src, trim(s(a, "path")), j); } });
+            }
+            case "unscan": db.setPhotos(s(a, "src"), new ArrayList<Photos.Pic>()); conf.sub("folders", s(a, "src"), null); return null;
+            case "sync": { final String sid = cloud(a).id; return start("sync", false, new Work() { public String run(Map<String, Object> j) throws IOException { return sync(sid); } }); }
+            case "set":
+                if (a.get("theme") != null) { conf.set("theme", s(a, "theme")); host.theme(s(a, "theme")); }
+                if (a.get("autosync") != null) { conf.set("autosync", s(a, "autosync")); autosync(1); }
+                return null;
+            case "dbdir":
+                conf.sub("dirs", cloud(a).id, trim(s(a, "path")));
+                for (String k : new String[]{"rev-", "synced-", "last-"}) db.set(k + s(a, "src"), null);
+                return null;
+            case "open": {
+                if (a.get("photo") != null) {
+                    Object[] p = db.photo(s(a, "photo"));
+                    if (p == null) return null;
+                    Map<String, Object> ref = Json.map(Json.parse((String) p[2]));
+                    if (p[0].equals("phone")) host.openPhoto(ref); else if (p[0].equals("pc")) host.open("https://my.pcloud.com/"); else if (s(ref, "web").startsWith("https://")) host.open(s(ref, "web"));
+                } else if (s(a, "to").equals("osm")) host.open("https://www.openstreetmap.org/copyright");
+                else if (s(a, "to").equals("location")) host.openLocation();
+                return null;
+            }
+            case "export": return export(a);
+            default: throw new CloudError("Neznámé volání " + name);
+        }
+    }
+
+    private Object address(Map<String, Object> a) throws IOException {
+        double la = Json.num(a.get("la")), lo = Json.num(a.get("lo"));
+        Map<String, Object> j;
+        synchronized (timer) {              // Nominatim dovoluje jeden dotaz za sekundu
+            Cloud.sleep(Math.max(0, lastNom + 1100 - System.currentTimeMillis()));
+            lastNom = System.currentTimeMillis();
+            j = Net.request("https://nominatim.openstreetmap.org/reverse?" + Net.form("format", "jsonv2", "lat", "" + la, "lon", "" + lo, "zoom", "18", "accept-language", "cs"), "GET", null, null).json();
+        }
+        Map<String, Object> d = Json.map(j.get("address"));
+        String road = first(d, "road", "suburb", "hamlet"), no = s(d, "house_number"), town = first(d, "city", "town", "village", "municipality"), nm = s(j, "name");
+        StringBuilder b = new StringBuilder();
+        for (String x : new String[]{nm.equals(s(d, "road")) ? "" : nm, (road + " " + no).trim(), town}) if (!x.isEmpty()) b.append(b.length() > 0 ? ", " : "").append(x);
+        String r = b.length() > 0 ? b.toString() : s(j, "display_name");
+        if (r.isEmpty()) throw new CloudError("Pro tohle místo OpenStreetMap adresu nezná.");
+        db.name(s(a, "key"), la, lo, null, r);
+        return Json.obj("addr", r);
+    }
+
+    private static String first(Map<String, Object> m, String... k) { for (String x : k) if (m.get(x) != null) return s(m, x); return ""; }
+
+    private Object export(Map<String, Object> a) throws IOException {
+        if (a.get("d") != null) {
+            int d = (int) Json.num(a.get("d"));
+            Geo.Day r = db.day(d);
+            if (r == null) throw new CloudError("Pro tento den není žádná trasa.");
+            final Map<String, String> names = new HashMap<>();
+            for (Object n : db.names()) names.put(Json.str(Json.map(n).get("key")), Json.str(Json.map(n).get("name")));
+            String file = "casova-osa-" + Geo.iso(d) + ".gpx", x = Geo.toGpx(d, r, new Geo.Namer() { public String of(Map<String, Object> g) {
+                String n = names.get(Json.str(g.get("pid")));
+                return n != null && !n.isEmpty() ? n : g.get("nm") != null ? Json.str(g.get("nm")) : "Místo";
+            } });
+            try (OutputStream o = host.pickSave(file, "application/gpx+xml")) { if (o == null) return null; o.write(x.getBytes(StandardCharsets.UTF_8)); }
+            return Json.obj("saved", file);
+        }
+        String file = "casovaosa-zaloha-" + java.time.LocalDate.now() + ".db";
+        File tmp = new File(cache, "zaloha.tmp");
+        try (OutputStream o = host.pickSave(file, "application/octet-stream")) {
+            if (o == null) return null;
+            db.snapshot(tmp);
+            try (InputStream in = new java.io.FileInputStream(tmp)) { Net.copy(in, o, Long.MAX_VALUE); }
+        } finally { tmp.delete(); }
+        return Json.obj("saved", file);
+    }
+}
