@@ -18,6 +18,8 @@ fi
 
 echo "== 1/3 Podpisový klíč"
 K="$HOME/casova-osa-klic"
+# klíč ze společného balíku leží vedle projektu, nikdy v něm
+[ -s ../klic/casova-osa-podpis.jks ] && [ -s ../klic/heslo.txt ] && K="$(cd ../klic && pwd)"
 if [ ! -s "$K/casova-osa-podpis.jks" ] || [ ! -s "$K/heslo.txt" ]; then
   Z=$(find "$HOME" -name 'casova-osa-android-podpisovy-klic*.zip' 2>/dev/null | head -1 || true)
   [ -n "$Z" ] || die "Nenašel jsem casova-osa-android-podpisovy-klic.zip. Stáhněte ho kamkoli do domovské složky a spusťte skript znovu."
