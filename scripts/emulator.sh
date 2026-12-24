@@ -20,6 +20,12 @@ adb install -r debug.apk
 adb logcat -c
 adb shell am start -W -n $P/.MainActivity
 has "Zatím tu nic není"
+# starší WebView nedává nástroji uiautomator obsah stránky po změně, tam stačí, že se aplikace spustí a nespadne
+if [ "$(adb shell getprop ro.build.version.sdk | tr -d '\r')" -lt 33 ]; then
+  shot; adb logcat -d > log.txt
+  if grep -A25 "FATAL EXCEPTION" log.txt || grep "chromium.*Uncaught" log.txt; then exit 1; fi
+  adb shell pidof $P; exit 0
+fi
 for i in 1 2 3; do
   tap "Vyzkoušet na ukázce"; sleep 4
   dump | grep -q "Vyzkoušet na ukázce" || break
