@@ -3,9 +3,19 @@
 set -e
 P=cz.marek.casovaosa
 dump() { adb shell uiautomator dump /sdcard/u.xml >/dev/null 2>&1 || true; adb shell cat /sdcard/u.xml 2>/dev/null; }
-has() { for i in $(seq 15); do dump | grep -q "$1" && { echo "✔ vidím: $1"; return 0; }; sleep 2; done; echo "✘ nevidím: $1"; dump | grep -oE 'text="[^"]+"' | head -40; shot; adb logcat -d | grep -E "chromium|AndroidRuntime|$P" | tail -30; exit 1; }
-tap() { has "text=\"$1\""; b=$(dump | tr '>' '\n' | grep "text=\"$1\"" | head -1 | grep -oE 'bounds="[^"]+"' | grep -oE '[0-9]+' | xargs); set -- $b; adb shell input tap $((($1 + $3) / 2)) $((($2 + $4) / 2)); sleep 2; }
-shot() { adb exec-out screencap -p > shot.png; if command -v convert >/dev/null; then echo "SNIMEK $(convert shot.png -resize 25% -quality 55 jpg:- | base64 -w0)"; fi; }
+has() { for i in $(seq 15); do dump | grep -q "$1" && { echo "✔ vidím: $1"; return 0; }; sleep 2; done; echo "✘ nevidím: $1"; dump | grep -oE 'text="[^"]+"' | head -40; shot; adb logcat -d | grep -E "chromium|AndroidRuntime|$P" | grep -vE "AndroidRuntime: (>>>|Using|Leaving|Calling|Shutting)|nativeloader" | tail -30; exit 1; }
+tap() {
+  has "text=\"$1\""
+  H=$(adb shell wm size | grep -oE '[0-9]+$' | tail -1)
+  for i in 1 2 3 4; do
+    set -- "$1" $(dump | tr '>' '\n' | grep "text=\"$1\"" | head -1 | grep -oE 'bounds="[^"]+"' | grep -oE '[0-9]+')
+    # tlačítko pod okrajem má nulovou výšku nebo leží za hranou displeje
+    if [ $(($5 - $3)) -gt 12 ] && [ "$5" -lt $((H * 95 / 100)) ]; then adb shell input tap $((($2 + $4) / 2)) $((($3 + $5) / 2)); sleep 2; return 0; fi
+    adb shell input swipe 160 $((H * 7 / 10)) 160 $((H * 4 / 10)) 400; sleep 2
+  done
+  echo "✘ nejde klepnout: $1 ($*)"; shot; exit 1
+}
+shot() { adb exec-out screencap -p > shot.png; if command -v convert >/dev/null; then echo "SNIMEK $(convert shot.png -resize 480x800 -quality 60 jpg:- | base64 -w0)"; fi; }
 adb install -r debug.apk
 adb logcat -c
 adb shell am start -W -n $P/.MainActivity
