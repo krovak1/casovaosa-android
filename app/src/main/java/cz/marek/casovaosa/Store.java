@@ -22,6 +22,8 @@ final class Store {
     private static final String PUT = "REPLACE INTO days VALUES(?,?,?,?)", PHOTO = "REPLACE INTO photos VALUES(?,?,?,?,?,?,?,?,?)";
 
     private final Sql c;
+    /** Kolik cloudů mělo při posledním slučování novější seznam fotek. */
+    volatile int pics;
     private final Sql.Opener opener;
 
     Store(Sql.Opener opener, File f) { this.opener = opener; c = open(f); }
@@ -193,9 +195,15 @@ final class Store {
                     List<Object[]> h = c.query("SELECT upd FROM places WHERE key=?", r[0]);
                     if (h.isEmpty() || Json.num(r[5]) > Json.num(h.get(0)[0])) c.exec("REPLACE INTO places VALUES(?,?,?,?,?,?)", r);
                 }
-                Set<Object> src = new HashSet<>();
-                for (Object[] r : c.query("SELECT DISTINCT src FROM photos")) src.add(r[0]);
-                for (Object[] r : o.query("SELECT id,src,w,la,lo,name,ref,video,upd FROM photos WHERE src NOT IN ('local','phone')")) if (!src.contains(r[1])) c.exec(PHOTO, r);
+                // u každého cloudu platí novější procházení fotek
+                pics = 0;
+                for (Object[] r : o.query("SELECT src,MAX(upd) FROM photos WHERE src NOT IN ('local','phone','demo') GROUP BY src")) {
+                    List<Object[]> h = c.query("SELECT MAX(upd) FROM photos WHERE src=?", r[0]);
+                    if (Json.num(r[1]) <= Json.num(h.get(0)[0])) continue;
+                    c.exec("DELETE FROM photos WHERE src=?", r[0]);
+                    for (Object[] x : o.query("SELECT id,src,w,la,lo,name,ref,video,upd FROM photos WHERE src=?", r[0])) c.exec(PHOTO, x);
+                    pics++;
+                }
                 photoDays();
             } });
         } catch (RuntimeException e) {

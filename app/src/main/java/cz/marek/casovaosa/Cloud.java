@@ -65,7 +65,20 @@ abstract class Cloud {
     final String upload(String folder, String name, File f) throws IOException { mkdir(folder); put(folder, name, f); return stat(join(folder, name)); }
 
     List<Photos.Pic> photos(String path, Tick t, AtomicBoolean cancel) throws IOException { throw new CloudError("Odsud fotky načíst nejde."); }
-    byte[] head(Map<String, Object> ref) throws IOException { return new byte[0]; }
+    /** Adresa celého souboru, platí zhruba hodinu. */
+    String fileUrl(Map<String, Object> ref) throws IOException { throw new CloudError("Soubor nejde stáhnout.", 404); }
+
+    static int secs(String retry, int n) { return Math.min(20, retry != null && retry.matches("\\d{1,4}") ? Integer.parseInt(retry) : 1 << n); }
+
+    /** Prvních n bajtů fotky. Adresa ze seznamu mohla mezitím vypršet, pak se vyžádá nová. */
+    final byte[] head(Photos.Pic p, int n) throws IOException {
+        for (int k = 0; ; k++) try { return Net.first(k == 0 && p.url != null ? p.url : fileUrl(p.ref), n); } catch (CloudError e) {
+            if (k == 3 || e.code == 401 && p.url == null) throw e;
+            if (e.code == 0 || e.code == 429 || e.code >= 500) sleep(1000L * secs(e.retry, k));
+        }
+    }
+
+    final byte[] original(Map<String, Object> ref) throws IOException { return Net.request(fileUrl(ref), "GET", null, null).body; }
     byte[] thumb(Map<String, Object> ref, boolean big) throws IOException { throw new CloudError("Náhled není k dispozici.", 404); }
 
     static String join(String a, String b) { return a.isEmpty() ? b : a + "/" + b; }
@@ -246,7 +259,7 @@ abstract class Cloud {
             List<Photos.Pic> out = new ArrayList<>();
             ArrayDeque<String> todo = new ArrayDeque<>();
             todo.add(Json.str(api(p(path) + "?$select=id").get("id")));
-            while (!todo.isEmpty()) for (String u = "/me/drive/items/" + todo.poll() + "/children?$top=200&$select=id,name,folder,file,photo,location,webUrl"; u != null; ) {
+            while (!todo.isEmpty()) for (String u = "/me/drive/items/" + todo.poll() + "/children?$top=200"; u != null; ) {
                 Map<String, Object> d = api(u);
                 for (Object o : Json.list(d.get("value"))) {
                     stop(cancel);
@@ -255,9 +268,13 @@ abstract class Cloud {
                     String mime = Json.str(Json.map(i.get("file")).get("mimeType"));
                     if (!mime.startsWith("image/") && !mime.startsWith("video/")) continue;
                     tick.hit();
-                    Photos.Pic p = new Photos.Pic("od:" + i.get("id"), Json.str(i.get("name")), mime.startsWith("video/"), Json.obj("id", i.get("id"), "web", i.get("webUrl")));
+                    Object h = Json.map(Json.map(i.get("file")).get("hashes")).get("quickXorHash");
+                    Photos.Pic p = new Photos.Pic("od:" + i.get("id"), Json.str(i.get("name")), mime.startsWith("video/"), Json.obj("id", i.get("id"), "web", i.get("webUrl"), "hash", h != null ? h : Json.str(i.get("cTag"))));
+                    p.url = (String) i.get("@microsoft.graph.downloadUrl");
                     p.taken = Json.map(i.get("photo")).get("takenDateTime");
-                    if (loc.get("latitude") != null && loc.get("longitude") != null) { p.la = Json.num(loc.get("latitude")); p.lo = Json.num(loc.get("longitude")); }
+                    double la = Json.num(loc.get("latitude")), lo = Json.num(loc.get("longitude"));
+                    if (la != 0 || lo != 0) { p.la = la; p.lo = lo; }
+                    p.head = p.taken == null || p.la == null;      // OneDrive u osobních účtů často vrací údaje prázdné
                     out.add(p);
                 }
                 u = (String) d.get("@odata.nextLink");
@@ -265,14 +282,24 @@ abstract class Cloud {
             return out;
         }
 
+        @Override String fileUrl(Map<String, Object> ref) throws IOException {
+            Object u = api("/me/drive/items/" + ref.get("id")).get("@microsoft.graph.downloadUrl");
+            if (u == null) throw new CloudError("Soubor nejde stáhnout.", 404);
+            return u.toString();
+        }
+
         @Override byte[] thumb(Map<String, Object> ref, boolean big) throws IOException {
             String want = big ? "c1600x1600" : "c400x400";
+            String[] keys = big ? new String[]{want, "large", "medium"} : new String[]{want, "medium", "large", "small"};
             for (String q : new String[]{"?select=" + want, ""}) {
                 List<Object> v;
                 try { v = Json.list(api("/me/drive/items/" + ref.get("id") + "/thumbnails" + q).get("value")); }
-                catch (CloudError e) { if ((e.code == 400 || e.code == 404) && !q.isEmpty()) continue; throw e; }
-                Map<String, Object> m = v.isEmpty() ? Json.obj() : Json.map(v.get(0)), t = Json.map(m.get(want) != null ? m.get(want) : m.get(big ? "large" : "medium"));
-                if (t.get("url") != null) return Net.request(Json.str(t.get("url")), "GET", null, null).body;
+                catch (CloudError e) { if (e.code == 401) throw e; continue; }
+                Map<String, Object> m = v.isEmpty() ? Json.obj() : Json.map(v.get(0));
+                for (String k : keys) {
+                    Object u = Json.map(m.get(k)).get("url");
+                    if (u != null) try { byte[] b = Net.request(u.toString(), "GET", null, null).body; if (Net.isImage(b)) return b; } catch (CloudError ignored) { }
+                }
             }
             throw new CloudError("Náhled není k dispozici.", 404);
         }
@@ -377,11 +404,11 @@ abstract class Cloud {
             return SCHEME + "://" + Json.list(d.get("hosts")).get(0) + d.get("path");
         }
 
-        @Override byte[] head(Map<String, Object> ref) throws IOException { return Net.request(link(ref.get("id")), "GET", null, null, "Range", "bytes=0-262143").body; }
+        @Override String fileUrl(Map<String, Object> ref) throws IOException { return link(ref.get("id")); }
 
         @Override byte[] thumb(Map<String, Object> ref, boolean big) throws IOException {
-            Res r = Net.request(SCHEME + "://" + a("host") + "/getthumb", "POST", Body.of(Net.form("access_token", a("token"), "fileid", Json.str(ref.get("id")), "size", big ? "1600x1600" : "400x400")), null, "Content-Type", "application/x-www-form-urlencoded");
-            if (!r.type().startsWith("image/")) throw new CloudError("Náhled není k dispozici.", 404);
+            Res r = Net.request(SCHEME + "://" + a("host") + "/getthumb", "POST", Body.of(Net.form("access_token", a("token"), "fileid", Json.str(ref.get("id")), "size", big ? "1600x1024" : "400x400")), null, "Content-Type", "application/x-www-form-urlencoded");
+            if (!Net.isImage(r.body)) throw new CloudError("Náhled není k dispozici.", 404);
             return r.body;
         }
 

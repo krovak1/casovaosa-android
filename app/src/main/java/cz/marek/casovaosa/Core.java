@@ -32,6 +32,10 @@ final class Core {
         void openPhoto(Map<String, Object> ref);
         void openLocation();
         void theme(String name);
+        /** Zmenší obrázek na délku strany size; null, když ho telefon neumí. */
+        byte[] shrink(byte[] image, int size);
+        /** Během dlouhé práce nesmí zhasnout displej, na pozadí by Android odřízl internet. */
+        void busy(boolean on);
     }
 
     /** Hotový text JSON, který se už znovu nepřevádí. */
@@ -69,11 +73,13 @@ final class Core {
         j.putAll(Json.obj("id", Json.lng(job.get("id")) + 1, "on", true, "kind", kind, "quiet", quiet, "f", 0.0));
         job = j;
         Thread t = new Thread("uloha-" + kind) { @Override public void run() {
+            host.busy(true);
             try { String m = w.run(j); j.put("msg", m == null ? "" : m); j.put("ok", true); }
             catch (IOException e) { j.put("error", e.getMessage() == null ? "Úlohu se nepodařilo dokončit." : e.getMessage()); }
             catch (OutOfMemoryError e) { j.put("error", "Na tak velký soubor nestačí paměť telefonu."); }
             catch (RuntimeException e) { e.printStackTrace(); j.put("error", "Neočekávaná chyba: " + e); }
             j.put("on", false);
+            host.busy(false);
             if (j.containsKey("ok") && (kind.equals("import") || kind.equals("scan"))) autosync(4);
         } };
         t.start();
@@ -134,7 +140,7 @@ final class Core {
         conf.sub("folders", src, src.equals("phone") ? "všechny v telefonu" : path);
         int g = 0;
         for (Photos.Pic p : f.items) if (p.la != null) g++;
-        return "Fotek a videí: " + f.items.size() + ", z toho s polohou: " + g + "." + (f.skipped > 0 ? " Přeskočeno bez data nebo snímků obrazovky: " + f.skipped + "." : "");
+        return "Fotek a videí: " + f.items.size() + ", z toho s polohou: " + g + "." + (f.skipped > 0 ? " Přeskočeno bez data nebo snímků obrazovky: " + f.skipped + "." : "") + (Json.lng(j.get("bad")) > 0 ? " Nepodařilo se přečíst: " + j.get("bad") + ", zkuste Aktualizovat." : "");
     }
 
     /** Stáhne databázi z cloudu, pokud ji mezitím změnilo jiné zařízení, sloučí ji a vlastní změny nahraje zpátky. */
@@ -145,12 +151,13 @@ final class Core {
         if (rev == null && db.empty()) throw new CloudError("V této složce databáze není a v aplikaci zatím nejsou žádná data. Vyberte složku, kam ji uložil počítač.");
         File tmp = new File(cache, "sync.tmp");
         int n = 0;
+        db.pics = 0;
         try {
             boolean need = rev == null || Json.num(db.get("dirty")) > Json.num(db.get("synced-" + sid));
             if (rev != null && !rev.equals(db.get("rev-" + sid))) {
                 s.download(path, tmp);
                 n = db.mergeFile(tmp);
-                if (n > 0) db.touch();
+                if (n > 0 || db.pics > 0) db.touch();
             }
             double t = Store.now();
             if (need) { db.snapshot(tmp); rev = s.upload(folder, Conf.CLOUD_FILE, tmp); }
@@ -158,7 +165,7 @@ final class Core {
             db.set("rev-" + sid, rev);
             db.set("last-" + sid, Store.now());
         } finally { tmp.delete(); new File(cache, "sync.tmp-journal").delete(); }
-        return "Databáze je synchronizovaná, cloud: " + s.title + "." + (n > 0 ? " Z cloudu přibylo nebo se změnilo dnů: " + n + "." : "");
+        return "Databáze je synchronizovaná, cloud: " + s.title + "." + (n > 0 ? " Z cloudu přibylo nebo se změnilo dnů: " + n + "." : "") + (db.pics > 0 ? " Seznam fotek je aktualizovaný." : "");
     }
 
     // ---------------------------------------------------------------- fotky
@@ -171,7 +178,17 @@ final class Core {
         File f;
         try { f = new File(thumbs, Cloud.b64(MessageDigest.getInstance("SHA-256").digest((id + "|" + ref.get("hash") + "|" + big).getBytes(StandardCharsets.UTF_8)))); } catch (java.security.NoSuchAlgorithmException e) { throw new IOException(e); }
         if (f.exists()) { f.setLastModified(System.currentTimeMillis()); try (InputStream in = new java.io.FileInputStream(f)) { return Net.all(in, 40_000_000); } }
-        byte[] b = src.equals("phone") ? host.phoneThumb(ref, big) : svc.containsKey(src) ? svc.get(src).thumb(ref, big) : null;
+        byte[] b = null;
+        if (src.equals("phone")) b = host.phoneThumb(ref, big);
+        else if (svc.containsKey(src)) {
+            Cloud s = svc.get(src);
+            if (!s.logged()) throw new CloudError("Tahle fotka je uložená v cloudu " + s.title + ", který tu není připojený. Připojte ho v části Cloud.", 401);
+            try { b = s.thumb(ref, big); } catch (CloudError e) {
+                if (e.code == 401 || Json.lng(p[3]) != 0) throw e;
+                b = host.shrink(s.original(ref), big ? 1600 : 400);          // cloud náhled nemá: zmenšit originál
+                if (b == null) throw new CloudError("Formát téhle fotky neumí aplikace zobrazit.", 404);
+            }
+        }
         if (b != null) {
             File t = new File(thumbs, "t" + Cloud.rnd(6));
             try (OutputStream o = new FileOutputStream(t)) { o.write(b); }
@@ -219,6 +236,8 @@ final class Core {
                 m.put("local", Json.obj("key", "phone", "title", "Tento telefon", "sub", "fotky uložené v telefonu"));
                 return m;
             }
+            case "photoerror":
+                try { return image(s(a, "id"), Json.yes(a.get("big"))) != null ? "" : "Náhled není k dispozici."; } catch (IOException e) { return Json.str(e.getMessage()); }
             case "job": return new HashMap<>(job);
             case "cancel": cancel.set(true); return null;
             case "days": return new Raw(db.overview());

@@ -10,8 +10,8 @@ android {
         applicationId = "cz.marek.casovaosa"
         minSdk = 26
         targetSdk = 34
-        versionCode = 2
-        versionName = "1.0.0"
+        versionCode = 3
+        versionName = "1.0.1"
     }
 
     // Vlastní klíč z tajných proměnných GitHubu, jinak ladicí klíč stroje, který sestavuje (viz README).

@@ -107,6 +107,8 @@ public final class MainActivity extends Activity {
         } catch (IOException e) { say(e.getMessage()); }
     }
 
+    void keepOn(boolean on) { if (on) getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON); else getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON); }
+
     void say(String t) { Toast.makeText(this, t, Toast.LENGTH_LONG).show(); }
 
     void bars(String theme) {

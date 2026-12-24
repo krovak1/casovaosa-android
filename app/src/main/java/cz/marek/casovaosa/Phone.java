@@ -94,7 +94,32 @@ final class Phone implements Core.Host {
     }
     @Override public void theme(final String n) { final MainActivity a = MainActivity.current; if (a != null) a.runOnUiThread(new Runnable() { @Override public void run() { a.bars(n); } }); }
 
+    @Override public void busy(final boolean on) { final MainActivity a = MainActivity.current; if (a != null) a.runOnUiThread(new Runnable() { @Override public void run() { a.keepOn(on); } }); }
+
     // ---------------------------------------------------------------- fotky
+    @Override public byte[] shrink(byte[] image, int size) {
+        BitmapFactory.Options o = new BitmapFactory.Options();
+        o.inJustDecodeBounds = true;
+        BitmapFactory.decodeByteArray(image, 0, image.length, o);
+        int k = 1;
+        while (Math.max(o.outWidth, o.outHeight) / (k * 2) >= size) k *= 2;
+        o.inJustDecodeBounds = false;
+        o.inSampleSize = k;
+        Bitmap b = BitmapFactory.decodeByteArray(image, 0, image.length, o);
+        return b == null ? null : jpeg(b, size, Photos.rotation(image));
+    }
+
+    private static byte[] jpeg(Bitmap b, int size, int turn) {
+        float s = Math.min(1f, (float) size / Math.max(b.getWidth(), b.getHeight()));
+        Matrix m = new Matrix();
+        m.postScale(s, s);
+        m.postRotate(turn);
+        b = Bitmap.createBitmap(b, 0, 0, b.getWidth(), b.getHeight(), m, true);
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        b.compress(Bitmap.CompressFormat.JPEG, 84, out);
+        return out.toByteArray();
+    }
+
     private static Uri uri(Map<String, Object> ref) {
         return ContentUris.withAppendedId(Json.yes(ref.get("video")) ? MediaStore.Video.Media.EXTERNAL_CONTENT_URI : MediaStore.Images.Media.EXTERNAL_CONTENT_URI, Json.lng(ref.get("id")));
     }
@@ -182,14 +207,7 @@ final class Phone implements Core.Host {
             try (InputStream in = c.getContentResolver().openInputStream(u)) { b = BitmapFactory.decodeStream(in, null, o); }
         }
         if (b == null) throw new Net.CloudError("Náhled není k dispozici.", 404);
-        float s = Math.min(1f, (float) size / Math.max(b.getWidth(), b.getHeight()));
-        Matrix m = new Matrix();
-        m.postScale(s, s);
-        m.postRotate((float) Json.num(ref.get("rot")));
-        b = Bitmap.createBitmap(b, 0, 0, b.getWidth(), b.getHeight(), m, true);
-        ByteArrayOutputStream out = new ByteArrayOutputStream();
-        b.compress(Bitmap.CompressFormat.JPEG, 84, out);
-        return out.toByteArray();
+        return jpeg(b, size, (int) Json.num(ref.get("rot")));
     }
 
 }

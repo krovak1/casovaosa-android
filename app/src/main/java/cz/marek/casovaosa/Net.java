@@ -125,6 +125,27 @@ final class Net {
         } finally { if (c != null) c.disconnect(); }
     }
 
+    /** Jen začátek souboru. I když server Range neumí, přečte se nejvýš n bajtů a spojení se zavře. */
+    static byte[] first(String url, int n) throws IOException {
+        HttpURLConnection c = null;
+        try {
+            c = (HttpURLConnection) new URL(url).openConnection();
+            c.setConnectTimeout(20000);
+            c.setReadTimeout(40000);
+            c.setRequestProperty("User-Agent", UA);
+            c.setRequestProperty("Range", "bytes=0-" + (n - 1));
+            int code = c.getResponseCode();
+            if (code >= 300) { CloudError e = new CloudError("Server odpověděl chybou " + code + ".", code); e.retry = c.getHeaderField("Retry-After"); throw e; }
+            try (InputStream in = c.getInputStream()) { return all(in, n); }
+        } catch (CloudError e) { throw e;
+        } catch (IOException e) { throw new CloudError("Nepodařilo se připojit ke cloudu (" + e.getClass().getSimpleName() + ").");
+        } finally { if (c != null) c.disconnect(); }
+    }
+
+    static boolean isImage(byte[] b) {
+        return b != null && b.length > 3 && (b[0] == (byte) 0xFF && b[1] == (byte) 0xD8 && b[2] == (byte) 0xFF || b[0] == (byte) 0x89 && b[1] == 'P' || b[0] == 'G' && b[1] == 'I' && b[2] == 'F' || b.length > 12 && b[8] == 'W' && b[9] == 'E' && b[10] == 'B');
+    }
+
     /** Jeden požadavek na server WebDAV. Přesměrování nesleduje, jen vrátí stavový kód. */
     static Res dav(String url, String method, Body body, File into, String... head) throws IOException {
         URL u = new URL(url);

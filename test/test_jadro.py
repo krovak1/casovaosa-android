@@ -106,7 +106,8 @@ def test_cloud():
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     h = f"127.0.0.1:{srv.server_port}"
     cloud.GRAPH, cloud.PC_SCHEME = f"http://{h}/graph", "http"
-    V.Fake.files.update({"thumb": (b"\xff\xd8od" + b"." * 20, "1"), "foto": (V.jpeg() + b"\0" * 400000, "1")})
+    V.Fake.files.update({"thumb": (b"\xff\xd8\xffod" + b"." * 20, "1"), "foto": (V.jpeg() + b"\0" * 400000, "1"),
+                         "odfoto": (V.jpeg(pad=60000) + b"\0" * 400000, "1"), "bezexif": (b"\xff\xd8\xff\xda" + b"x" * 50000, "1")})
     V.Fake.dirs.add("Fotky")
     pc = server.Core()
     pc.db = DB(Path(tempfile.mkdtemp()) / "pc.db")
@@ -152,6 +153,10 @@ def test_cloud():
         if sid != "dav":
             pid = {"od": "od:p1", "pc": "pc:foto"}[sid]
             assert urllib.request.urlopen(f"{ph.url}/photo?s=m&id={pid}").read()[:2] == b"\xff\xd8"
+            assert urllib.request.urlopen(f"{ph.url}/photo?s=l&id={pid}").read()[:3] == b"\xff\xd8\xff" and ph("photoerror", id=pid, big=True) == ""
+            if sid == "od":
+                assert urllib.request.urlopen(f"{ph.url}/photo?s=l&id=od:p2").read() == b"\xff\xd8\xffm", "bez náhledu se zmenší originál"
+                assert [p[2:5] for p in ph("days")["photos"] if p[0] == "od:p1"] == [[V.W, 49.2, -16.6]]
             before = {str(p) for p in norm(ph("days"))["photos"]}
             ph.job("scan", src=sid, path="Fotky" if sid == "od" else "Foto")
             assert {str(p) for p in norm(ph("days"))["photos"]} == before, "telefon musí číst fotky stejně jako počítač"

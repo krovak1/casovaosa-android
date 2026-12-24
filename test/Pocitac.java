@@ -26,6 +26,8 @@ public final class Pocitac {
             public void openPhoto(Map<String, Object> r) { }
             public void openLocation() { }
             public void theme(String n) { }
+            public byte[] shrink(byte[] b, int s) { return new byte[]{(byte) 255, (byte) 216, (byte) 255, 'm'}; }
+            public void busy(boolean on) { }
             public void waitBack(AtomicBoolean c) { }
             public String webLogin(String u) { try { HttpURLConnection c = (HttpURLConnection) new URL(u).openConnection(); c.setInstanceFollowRedirects(false); return c.getHeaderField("Location"); } catch (IOException e) { return null; } }
             public void open(String u) { System.err.println("OPEN " + u); }
