@@ -40,6 +40,8 @@ if ! have_gh; then
 fi
 
 [ -d .git ] || { git init -q; git branch -M main; }
+# složka rozbalená ze zipu naváže na historii z GitHubu, soubory zůstanou, jak jsou
+if ! git rev-parse -q --verify HEAD >/dev/null && git fetch -q "https://github.com/$REPO.git" main 2>/dev/null; then git update-ref refs/heads/main FETCH_HEAD; fi
 git add -A
 git commit -qm "$MSG" && echo "✓ Commit: $MSG" || echo "(žádné nové změny)"
 

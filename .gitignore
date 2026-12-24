@@ -8,3 +8,4 @@ __pycache__/
 heslo.txt
 *.db
 Timeline*.json
+balicky/
