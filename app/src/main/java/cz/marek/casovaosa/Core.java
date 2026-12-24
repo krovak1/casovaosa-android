@@ -133,11 +133,14 @@ final class Core {
         return start("import", false, new Work() { public String run(Map<String, Object> j) throws IOException { return importFiles(files, j); } });
     }
 
-    private String scan(String src, String path, Map<String, Object> j) throws IOException {
-        Photos.Found f = src.equals("phone") ? Photos.finish(host.phonePhotos(j, cancel)) : Photos.scanCloud(svc.get(src), path, j, cancel, cache);
+    private String scan(final String src, String path, final Map<String, Object> j) throws IOException {
+        conf.sub("folders", src, src.equals("phone") ? "všechny v telefonu" : path);      // hned, aby šlo přerušené procházení dokončit přes Aktualizovat
+        Photos.Found f = src.equals("phone") ? Photos.finish(host.phonePhotos(j, cancel)) : Photos.scanCloud(svc.get(src), path, j, cancel, cache, new Photos.Early() {
+            // fotky se ukážou hned, čas a poloha ze souborů se doplní potom
+            public void show(List<Photos.Pic> l) throws IOException { if (l.isEmpty() || db.counts().get(src) != null) return; noDemo(); db.setPhotos(src, l); j.put("part", 1L); }
+        });
         noDemo();
         db.setPhotos(src, f.items);
-        conf.sub("folders", src, src.equals("phone") ? "všechny v telefonu" : path);
         int g = 0;
         for (Photos.Pic p : f.items) if (p.la != null) g++;
         return "Fotek a videí: " + f.items.size() + ", z toho s polohou: " + g + "." + (f.skipped > 0 ? " Přeskočeno bez data nebo snímků obrazovky: " + f.skipped + "." : "") + (Json.lng(j.get("bad")) > 0 ? " Nepodařilo se přečíst: " + j.get("bad") + ", zkuste Aktualizovat." : "");

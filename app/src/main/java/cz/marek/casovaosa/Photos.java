@@ -157,10 +157,13 @@ final class Photos {
     /** Spojení je nejspíš pryč: chyb je hodně a převažují. */
     private static boolean lost(int errors, int done) { return errors >= 50 && errors * 3 > done; }
 
-    static Found scanCloud(final Cloud c, String path, final Map<String, Object> job, final AtomicBoolean cancel, File cacheDir) throws IOException {
+    interface Early { void show(List<Pic> items) throws IOException; }
+
+    static Found scanCloud(final Cloud c, String path, final Map<String, Object> job, final AtomicBoolean cancel, File cacheDir, Early early) throws IOException {
         final AtomicInteger found = new AtomicInteger(), done = new AtomicInteger();
         final List<Pic> items = c.photos(path, new Cloud.Tick() { public void hit() { job.put("found", (long) found.incrementAndGet()); } }, cancel);
         if (items.isEmpty()) throw new Geo.FormatError("V téhle složce ani jejích podsložkách nejsou žádné fotky.");
+        early.show(finish(items).items);
         final List<Pic> need = new ArrayList<>();
         for (Pic p : items) if (p.head && !p.video && !SHOT.matcher(p.name).matches()) need.add(p);
         if (!need.isEmpty()) {
