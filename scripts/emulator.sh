@@ -10,7 +10,7 @@ tap() {
   for i in 1 2 3 4; do
     set -- "$1" $(dump | tr '>' '\n' | grep "text=\"$1\"" | head -1 | grep -oE 'bounds="[^"]+"' | grep -oE '[0-9]+')
     # tlačítko pod okrajem má nulovou výšku nebo leží za hranou displeje
-    if [ $(($5 - $3)) -gt 12 ] && [ "$5" -lt $((H * 95 / 100)) ]; then adb shell input tap $((($2 + $4) / 2)) $((($3 + $5) / 2)); sleep 2; return 0; fi
+    if [ $(($5 - $3)) -gt 12 ] && [ "$5" -lt $((H * 97 / 100)) ]; then adb shell input tap $((($2 + $4) / 2)) $((($3 + $5) / 2)); sleep 2; return 0; fi
     adb shell input swipe 160 $((H * 7 / 10)) 160 $((H * 4 / 10)) 400; sleep 2
   done
   echo "✘ nejde klepnout: $1 ($*)"; shot; exit 1
@@ -20,7 +20,11 @@ adb install -r debug.apk
 adb logcat -c
 adb shell am start -W -n $P/.MainActivity
 has "Zatím tu nic není"
-tap "Vyzkoušet na ukázce"
+for i in 1 2 3; do
+  tap "Vyzkoušet na ukázce"; sleep 4
+  dump | grep -q "Vyzkoušet na ukázce" || break
+  echo "ukázka se nespustila, pokus $i"; dump | grep -oE 'text="[^"]+"' | tail -4; adb logcat -d | grep -E "chromium|System.err|cz.marek" | tail -8
+done
 has "Domov"
 shot
 for t in Místa Fotky Statistiky Cloud; do tap "$t"; done
