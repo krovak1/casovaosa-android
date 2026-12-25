@@ -9,8 +9,9 @@ import sys
 import tempfile
 import threading
 import time
+import urllib.parse
 import urllib.request
-from http.server import ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -162,6 +163,64 @@ def test_cloud():
             assert {str(p) for p in norm(ph("days"))["photos"]} == before, "telefon musí číst fotky stejně jako počítač"
         ph.p.kill()
     srv.shutdown()
+
+
+def test_nazvy():
+    """Názvy míst: otevřený den první, tempo, vypnutí, neznámé místo, předání jinému zařízení."""
+    hits = []
+
+    class N(BaseHTTPRequestHandler):
+        def log_message(self, *a):
+            pass
+
+        def do_GET(self):
+            la = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)["lat"][0]
+            hits.append((la, time.monotonic(), self.headers["User-Agent"]))
+            b = json.dumps({"error": "Unable to geocode"} if la == "3.0" else {"name": "Krám", "address": {"road": "Ulice", "house_number": la, "city": "Brno"}}).encode()
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(b)))
+            self.end_headers()
+            self.wfile.write(b)
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), N)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    src = (ROOT / "app/src/main/java/cz/marek/casovaosa/Names.java").read_text()
+    assert "FAST = 1100, SLOW = 15000" in src, "pravidla Nominatim: nejvýš 1 za sekundu, dlouhodobě 4 za minutu"
+    ph = Phone(f"127.0.0.1:{srv.server_port}")
+
+    def until(f):
+        for _ in range(400):
+            if f():
+                return
+            time.sleep(.02)
+        raise AssertionError((hits, ph("addrs", n=0), (ph.dir / "err").read_text()))
+    ph("set", names=False)
+    ph("addrq", all=[[str(i), i, 16] for i in range(1, 7)])
+    time.sleep(.4)
+    assert not hits and ph("addrs", n=0)["left"] == 6 and ph("state")["names"] is False
+    ph("set", names=True)
+    ph("addrq", first=[["5", 5, 16]])
+    until(lambda: ph("addrs", n=0)["left"] == 0)
+    assert [h[0] for h in hits] == ["5.0", "1.0", "2.0", "3.0", "4.0", "6.0"] and "CasovaOsa" in hits[0][2], hits
+    assert ph("addrs", n=4)["new"] == [["6", 6.0, 16.0, "Krám, Ulice 6.0, Brno"]]
+    ph("addrq", all=[[str(i), i, 16] for i in range(1, 7)])
+    until(lambda: ph("addrs", n=0)["left"] == 0)
+    assert len(hits) == 6, "podruhé se neptá"
+    ph("name", key="5", la=5, lo=16, name="Chata")
+    assert [n for n in ph("days")["names"] if n["key"] == "5"][0] == {"key": "5", "la": 5, "lo": 16, "name": "Chata", "addr": "Krám, Ulice 5.0, Brno"}
+    # databáze z počítače: adresa se doplní, vlastní název zůstane
+    db = DB(Path(tempfile.mkdtemp()) / "x.db")
+    db.name("5", 5, 16, addr="Jinak 5")
+    db.name("Z", 7, 16, addr="Nová 7")
+    db.snapshot(db.path.parent / "y.db")
+    ph.load(db.path.parent / "y.db")
+    got = {n["key"]: (n["name"], n["addr"]) for n in ph("days")["names"]}
+    assert got["5"] == ("Chata", "Krám, Ulice 5.0, Brno") and got["Z"] == ("", "Nová 7"), got
+    srv.shutdown()
+    ph("addrq", all=[["99", 99, 16]])
+    srv.server_close()
+    until(lambda: "připojení" in ph("addrs", n=0)["why"])
+    assert ph("addrs", n=0)["left"] == 1
+    ph.p.kill()
 
 
 def test_ukazka():

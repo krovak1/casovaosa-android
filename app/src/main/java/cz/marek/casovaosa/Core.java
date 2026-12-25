@@ -53,7 +53,7 @@ final class Core {
     private final AtomicBoolean cancel = new AtomicBoolean();
     private final Timer timer = new Timer(true);
     private TimerTask pending;
-    private long lastNom;
+    final Names names;
 
     Core(Host host, Sql.Opener sql, File dir, File cache, String version) {
         this.host = host; this.dir = dir; this.cache = cache; this.version = version;
@@ -63,6 +63,7 @@ final class Core {
         conf = new Conf(dir);
         db = new Store(sql, new File(dir, Conf.CLOUD_FILE));
         for (Cloud c : new Cloud[]{new Cloud.OneDrive(dir), new Cloud.PCloud(dir), new Cloud.Dav(dir)}) svc.put(c.id, c);
+        names = new Names(db, conf, new Runnable() { public void run() { autosync(4); } });
     }
 
     // ---------------------------------------------------------------- úlohy na pozadí
@@ -154,13 +155,14 @@ final class Core {
         if (rev == null && db.empty()) throw new CloudError("V této složce databáze není a v aplikaci zatím nejsou žádná data. Vyberte složku, kam ji uložil počítač.");
         File tmp = new File(cache, "sync.tmp");
         int n = 0;
-        db.pics = 0;
+        db.pics = db.addrs = 0;
         try {
             boolean need = rev == null || Json.num(db.get("dirty")) > Json.num(db.get("synced-" + sid));
             if (rev != null && !rev.equals(db.get("rev-" + sid))) {
                 s.download(path, tmp);
                 n = db.mergeFile(tmp);
                 if (n > 0 || db.pics > 0) db.touch();
+                if (db.addrs > 0) names.defer();
             }
             double t = Store.now();
             if (need) { db.snapshot(tmp); rev = s.upload(folder, Conf.CLOUD_FILE, tmp); }
@@ -168,7 +170,7 @@ final class Core {
             db.set("rev-" + sid, rev);
             db.set("last-" + sid, Store.now());
         } finally { tmp.delete(); new File(cache, "sync.tmp-journal").delete(); }
-        return "Databáze je synchronizovaná, cloud: " + s.title + "." + (n > 0 ? " Z cloudu přibylo nebo se změnilo dnů: " + n + "." : "") + (db.pics > 0 ? " Seznam fotek je aktualizovaný." : "");
+        return "Databáze je synchronizovaná, cloud: " + s.title + "." + (n > 0 ? " Z cloudu přibylo nebo se změnilo dnů: " + n + "." : "") + (db.pics > 0 ? " Seznam fotek je aktualizovaný." : "") + (db.addrs > 0 ? " Názvů míst přibylo: " + db.addrs + "." : "");
     }
 
     // ---------------------------------------------------------------- fotky
@@ -251,11 +253,14 @@ final class Core {
                 return Json.obj("segs", r.segs, "track", Geo.track(d, r));
             }
             case "name": db.name(s(a, "key"), Json.num(a.get("la")), Json.num(a.get("lo")), (String) a.get("name"), null); autosync(20); return null;
-            case "address": return address(a);
+            case "address": return Json.obj("addr", names.ask(s(a, "key"), Json.num(a.get("la")), Json.num(a.get("lo"))));
+            case "addrq": names.queue(a.get("first"), a.get("all")); return null;
+            case "addrs": return names.state((int) Json.num(a.get("n")));
             case "import": { List<Src> f = host.pickFiles(); return f == null || f.isEmpty() ? null : importNow(f); }
             case "demo": if (!db.empty()) throw new CloudError("Ukázka jde zapnout jen v prázdné aplikaci."); Demo.fill(db); return null;
             case "wipe": {
                 conf.set("autosync", "");
+                names.queue(new ArrayList<Object>(), new ArrayList<Object>());
                 conf.set("folders", Json.obj());
                 db.wipe();
                 File[] l = thumbs.listFiles();
@@ -295,6 +300,7 @@ final class Core {
             case "set":
                 if (a.get("theme") != null) { conf.set("theme", s(a, "theme")); host.theme(s(a, "theme")); }
                 if (a.get("autosync") != null) { conf.set("autosync", s(a, "autosync")); autosync(1); }
+                if (a.get("names") != null) conf.set("names", Json.yes(a.get("names")));
                 return null;
             case "dbdir":
                 conf.sub("dirs", cloud(a).id, trim(s(a, "path")));
@@ -314,26 +320,6 @@ final class Core {
             default: throw new CloudError("Neznámé volání " + name);
         }
     }
-
-    private Object address(Map<String, Object> a) throws IOException {
-        double la = Json.num(a.get("la")), lo = Json.num(a.get("lo"));
-        Map<String, Object> j;
-        synchronized (timer) {              // Nominatim dovoluje jeden dotaz za sekundu
-            Cloud.sleep(Math.max(0, lastNom + 1100 - System.currentTimeMillis()));
-            lastNom = System.currentTimeMillis();
-            j = Net.request("https://nominatim.openstreetmap.org/reverse?" + Net.form("format", "jsonv2", "lat", "" + la, "lon", "" + lo, "zoom", "18", "accept-language", "cs"), "GET", null, null).json();
-        }
-        Map<String, Object> d = Json.map(j.get("address"));
-        String road = first(d, "road", "suburb", "hamlet"), no = s(d, "house_number"), town = first(d, "city", "town", "village", "municipality"), nm = s(j, "name");
-        StringBuilder b = new StringBuilder();
-        for (String x : new String[]{nm.equals(s(d, "road")) ? "" : nm, (road + " " + no).trim(), town}) if (!x.isEmpty()) b.append(b.length() > 0 ? ", " : "").append(x);
-        String r = b.length() > 0 ? b.toString() : s(j, "display_name");
-        if (r.isEmpty()) throw new CloudError("Pro tohle místo OpenStreetMap adresu nezná.");
-        db.name(s(a, "key"), la, lo, null, r);
-        return Json.obj("addr", r);
-    }
-
-    private static String first(Map<String, Object> m, String... k) { for (String x : k) if (m.get(x) != null) return s(m, x); return ""; }
 
     private Object export(Map<String, Object> a) throws IOException {
         if (a.get("d") != null) {

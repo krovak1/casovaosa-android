@@ -26,7 +26,7 @@ import javax.net.ssl.SSLSocketFactory;
 final class Net {
     static String UA = "CasovaOsa (Android; +https://github.com/krovak1/casovaosa-android)";
 
-    static final class CloudError extends IOException {
+    static class CloudError extends IOException {
         final int code;
         String retry;
         CloudError(String m) { this(m, 0); }

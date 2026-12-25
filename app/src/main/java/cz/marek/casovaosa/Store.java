@@ -24,6 +24,8 @@ final class Store {
     private final Sql c;
     /** Kolik cloudů mělo při posledním slučování novější seznam fotek. */
     volatile int pics;
+    /** Kolik adres míst přibylo při posledním slučování. */
+    volatile int addrs;
     private final Sql.Opener opener;
 
     Store(Sql.Opener opener, File f) { this.opener = opener; c = open(f); }
@@ -88,10 +90,13 @@ final class Store {
         return l;
     }
 
+    synchronized String addr(String key) { List<Object[]> r = c.query("SELECT addr FROM places WHERE key=?", key); return r.isEmpty() ? "" : Json.str(r.get(0)[0]); }
+
+    /** upd patří vlastnímu názvu: automatická adresa nesmí při slučování přebít název z jiného zařízení. */
     synchronized void name(String key, double la, double lo, String name, String addr) {
-        List<Object[]> r = c.query("SELECT name,addr FROM places WHERE key=?", key);
+        List<Object[]> r = c.query("SELECT name,addr,upd FROM places WHERE key=?", key);
         Object n = r.isEmpty() ? "" : r.get(0)[0], a = r.isEmpty() ? "" : r.get(0)[1];
-        c.exec("REPLACE INTO places VALUES(?,?,?,?,?,?)", key, la, lo, name == null ? n : name, addr == null ? a : addr, now());
+        c.exec("REPLACE INTO places VALUES(?,?,?,?,?,?)", key, la, lo, name == null ? n : name, addr == null ? a : addr, name != null ? now() : r.isEmpty() ? 0.0 : r.get(0)[2]);
         touch();
     }
 
@@ -169,6 +174,7 @@ final class Store {
     int mergeFile(File f) throws IOException {
         if (!isDb(f)) throw new Geo.FormatError("Soubor není databáze Časové osy.");
         final int[] n = {0};
+        addrs = 0;
         Sql x = null;
         try {
             x = opener.open(f);
@@ -192,8 +198,11 @@ final class Store {
                     if (!Json.same(m.json(), old.json())) { put(c, d, m, Math.max(upd, u0)); n[0]++; }
                 }
                 for (Object[] r : o.query("SELECT key,la,lo,name,addr,upd FROM places")) {
-                    List<Object[]> h = c.query("SELECT upd FROM places WHERE key=?", r[0]);
-                    if (h.isEmpty() || Json.num(r[5]) > Json.num(h.get(0)[0])) c.exec("REPLACE INTO places VALUES(?,?,?,?,?,?)", r);
+                    List<Object[]> q = c.query("SELECT key,la,lo,name,addr,upd FROM places WHERE key=?", r[0]);
+                    Object[] h = q.isEmpty() ? null : q.get(0), w = h == null || Json.num(r[5]) > Json.num(h[5]) ? r : h, l = w == r ? h : r;
+                    String had = h == null ? "" : Json.str(h[4]), ad = Json.str(w[4]).isEmpty() && l != null ? Json.str(l[4]) : Json.str(w[4]);
+                    if (!ad.isEmpty() && had.isEmpty()) addrs++;
+                    if (w == r || !ad.equals(had)) c.exec("REPLACE INTO places VALUES(?,?,?,?,?,?)", w[0], w[1], w[2], w[3], ad, w[5]);
                 }
                 // u každého cloudu platí novější procházení fotek
                 pics = 0;

@@ -23,7 +23,7 @@ final class Conf {
     }
 
     synchronized Map<String, Object> load() {
-        Map<String, Object> m = Json.obj("theme", "dark", "dirs", Json.obj(), "autosync", "", "folders", Json.obj());
+        Map<String, Object> m = Json.obj("theme", "dark", "dirs", Json.obj(), "autosync", "", "folders", Json.obj(), "names", true);
         try { m.putAll(Json.map(Json.parse(read(f)))); } catch (IOException ignored) { }
         return m;
     }
