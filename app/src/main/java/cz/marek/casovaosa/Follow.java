@@ -128,7 +128,10 @@ public final class Follow extends Service implements LocationListener, SensorEve
         } });
     }
 
-    @Override public int onStartCommand(Intent i, int f, int id) {
+    @Override public int onStartCommand(final Intent i, int f, int id) {
+        // jen v ladicím sestavení: zkouška v emulátoru, který nemá čidlo pohybu ani polohu podle sítě
+        if (i != null && i.hasExtra("la") && h != null && (getApplicationInfo().flags & android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0)
+            h.post(new Runnable() { @Override public void run() { App.core.track.fix(sec(), i.getFloatExtra("la", 0), i.getFloatExtra("lo", 0), 20, 0, false); apply(); } });
         if (i != null && PULSE.equals(i.getAction()) && h != null) h.post(new Runnable() { @Override public void run() { App.core.track.pulse(sec()); apply(); ask(Follow.this); } });
         return START_STICKY;
     }

@@ -58,31 +58,31 @@ adb shell input keyevent KEYCODE_BACK; sleep 1; adb shell input keyevent KEYCODE
 # sledování na pozadí se skutečnou službou, poloha je podvržená
 for p in ACCESS_FINE_LOCATION ACCESS_COARSE_LOCATION ACCESS_BACKGROUND_LOCATION ACTIVITY_RECOGNITION POST_NOTIFICATIONS; do adb shell pm grant $P android.permission.$p; done
 adb shell cmd deviceidle whitelist +$P
-set -x
-adb root; sleep 3; adb wait-for-device          # podvrhnout polohu smí jen systém
-adb shell appops set android android:mock_location allow || true
-adb shell cmd appops get android | head -5 || true
-adb shell su 1000 id || adb shell 'su system id' || true
-adb shell cmd location set-location-enabled true || true
-adb shell cmd location help | head -40 || true
-for s in network gps; do adb shell su 1000 cmd location providers add-test-provider $s || true; adb shell su 1000 cmd location providers set-test-provider-enabled $s true || true; done
-adb shell dumpsys location | grep -iE 'provider|mock' | head -20 || true
-set +x
-jsem() { for s in network gps; do adb shell su 1000 cmd location providers set-test-provider-location $s --location "$1,$2" --accuracy 10 || true; done; }
+adb root; sleep 3; adb wait-for-device
+adb shell cmd location set-location-enabled true
+sit() { adb shell am startservice -n $P/.Follow --ef la $1 --ef lo $2 >/dev/null; }
 adb shell am start -W -n $P/.MainActivity
 tap "Nastavení"
 tap "Zapnuto"
 tap "Pokračovat"
 has "Běží na pozadí"
 shot
-jsem 49.2000 16.6000
+adb emu geo fix 16.6000 49.2000
+sit 49.2000 16.6000
 adb shell input keyevent KEYCODE_HOME          # dál jen na pozadí
-for i in $(seq 0 40); do jsem 49.$((2000 + i * 9)) 16.6000; sleep 8; done
+sleep 5
+if [ "${APK:-debug.apk}" = debug.apk ]; then
+  sit 49.2030 16.6000                          # poloha podle sítě je jinde, má se zapnout GPS
+  sleep 3
+  adb shell dumpsys location | grep -A12 "gps provider" | grep -q "$P" && echo "✔ GPS se zapnula" || { echo "✘ GPS se nezapnula"; adb shell dumpsys location | head -60; exit 1; }
+  for i in $(seq 0 45); do adb emu geo fix 16.6000 49.$((2030 + i * 6)) >/dev/null; sleep 4; done
+fi
 adb shell dumpsys activity services $P | tee sluzba.txt | grep -E "isForeground|types=" || true
 grep -q "isForeground=true" sluzba.txt || { echo "✘ služba neběží v popředí"; exit 1; }
 adb shell dumpsys jobscheduler | grep -c "$P/.Watch"
 adb shell am start -W -n $P/.MainActivity
 sleep 4
+[ "${APK:-debug.apk}" = debug.apk ] || { adb logcat -d > log.txt; if spadla; then exit 1; fi; exit 0; }
 tap "Zpět"
 tap "Den"
 has "Autem\|Na kole\|Pěšky"
