@@ -481,6 +481,18 @@ final class Geo {
         return r;
     }
 
+    /** Zředí trasu pro pohled na celý rok: krátká po 120 m, dlouhá nejvýš asi 40 bodů. */
+    static List<Object> thin(List<Object> pts) {
+        double sum = 0;
+        for (int i = 1; i < pts.size(); i++) sum += dist(p(pts.get(i - 1), 1), p(pts.get(i - 1), 2), p(pts.get(i), 1), p(pts.get(i), 2));
+        double step = Math.max(.12, sum / 40);
+        Object last = pts.get(0);
+        List<Object> out = Json.arr(last);
+        for (int i = 1; i < pts.size() - 1; i++) { Object q = pts.get(i); if (dist(p(last, 1), p(last, 2), p(q, 1), p(q, 2)) >= step) out.add(last = q); }
+        out.add(pts.get(pts.size() - 1));
+        return out;
+    }
+
     static String iso(long d) { return java.time.LocalDate.ofEpochDay(d).toString(); }
 
     interface Namer { String of(Map<String, Object> g); }

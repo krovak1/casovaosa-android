@@ -71,6 +71,8 @@ final class Store {
         return n[0];
     }
 
+    synchronized List<Object[]> between(long a, long b) { return c.query("SELECT d,data FROM days WHERE d BETWEEN ? AND ? ORDER BY d", a, b); }
+
     synchronized boolean empty() { return c.query("SELECT 1 FROM days LIMIT 1").isEmpty(); }
 
     /** Rovnou text JSON, dnů bývají tisíce a přehledy už jsou hotové. */

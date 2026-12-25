@@ -252,6 +252,25 @@ final class Core {
                 if (r == null) r = new Geo.Day();
                 return Json.obj("segs", r.segs, "track", Geo.track(d, r));
             }
+            case "year": {
+                StringBuilder b = new StringBuilder("[");           // po dnech rovnou do textu, celý rok by zabral moc paměti
+                for (Object[] r : db.between(Json.lng(a.get("from")), Json.lng(a.get("to")))) {
+                    int d = ((Long) r[0]).intValue();
+                    List<Object> l = new ArrayList<>();
+                    for (Object o : Geo.track(d, Geo.Day.of(Json.parse((String) r[1])))) {
+                        Map<String, Object> t = Json.map(o);
+                        if (!"a".equals(t.get("k"))) continue;
+                        List<Object> x = Geo.thin(Json.list(t.get("pts")));
+                        x.add(0, t.get("m"));
+                        l.add(x);
+                    }
+                    b.append(b.length() > 1 ? "," : "").append('[').append(d).append(',');
+                    Json.write(l, b);
+                    b.append(']');
+                }
+                return new Raw(b.append(']').toString());
+            }
+            case "wiki": return wiki(a);
             case "name": db.name(s(a, "key"), Json.num(a.get("la")), Json.num(a.get("lo")), (String) a.get("name"), null); autosync(20); return null;
             case "address": return Json.obj("addr", names.ask(s(a, "key"), Json.num(a.get("la")), Json.num(a.get("lo"))));
             case "addrq": names.queue(a.get("first"), a.get("all")); return null;
@@ -301,6 +320,7 @@ final class Core {
                 if (a.get("theme") != null) { conf.set("theme", s(a, "theme")); host.theme(s(a, "theme")); }
                 if (a.get("autosync") != null) { conf.set("autosync", s(a, "autosync")); autosync(1); }
                 if (a.get("names") != null) conf.set("names", Json.yes(a.get("names")));
+                if (a.get("wiki") != null) conf.set("wiki", Json.yes(a.get("wiki")));
                 return null;
             case "dbdir":
                 conf.sub("dirs", cloud(a).id, trim(s(a, "path")));
@@ -313,12 +333,34 @@ final class Core {
                     Map<String, Object> ref = Json.map(Json.parse((String) p[2]));
                     if (p[0].equals("phone")) host.openPhoto(ref); else if (p[0].equals("pc")) host.open("https://my.pcloud.com/"); else if (s(ref, "web").startsWith("https://")) host.open(s(ref, "web"));
                 } else if (s(a, "to").equals("osm")) host.open("https://www.openstreetmap.org/copyright");
+                else if (s(a, "to").equals("wiki")) host.open("https://cs.wikipedia.org/?curid=" + Json.lng(a.get("id")));
                 else if (s(a, "to").equals("location")) host.openLocation();
                 return null;
             }
             case "export": return export(a);
             default: throw new CloudError("Neznámé volání " + name);
         }
+    }
+
+    static String WIKI = "https://cs.wikipedia.org/w/api.php";
+
+    /** Zajímavost o okolí místa z české Wikipedie. Každé místo se zjišťuje jen jednou. */
+    private Object wiki(Map<String, Object> a) throws IOException {
+        if (!Json.yes(conf.load().get("wiki")) || Json.yes(db.get("demo"))) return null;
+        String key = s(a, "key");
+        Object h = db.get("wiki");
+        Map<String, Object> have = h == null ? Json.obj() : Json.map(h);
+        if (!have.containsKey(key)) {
+            Map<String, Object> best = Json.obj(), j;
+            try {
+                j = Net.request(WIKI + "?" + Net.form("action", "query", "format", "json", "formatversion", "2", "generator", "geosearch", "ggsradius", "1500", "ggslimit", "6",
+                    "ggscoord", String.format(java.util.Locale.ROOT, "%.3f|%.3f", Json.num(a.get("la")), Json.num(a.get("lo"))), "prop", "extracts", "exintro", "1", "explaintext", "1", "exchars", "320", "exlimit", "6"), "GET", null, null).json();
+            } catch (IOException e) { return null; }
+            for (Object o : Json.list(Json.map(j.get("query")).get("pages"))) { Map<String, Object> p = Json.map(o); if (s(p, "extract").length() > s(best, "extract").length()) best = p; }
+            have.put(key, s(best, "extract").length() > 80 ? Json.obj("id", best.get("pageid"), "title", best.get("title"), "text", s(best, "extract").trim()) : null);
+            db.set("wiki", have);
+        }
+        return have.get(key);
     }
 
     private Object export(Map<String, Object> a) throws IOException {

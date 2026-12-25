@@ -71,6 +71,10 @@ def same(ph, db, what):
         rec = db.day(d)
         x, y = norm(ph("day", d=d)), norm({"segs": rec["segs"], "track": geo.track(d, rec)})
         assert x == y, (what, geo.day_iso(d), x, y)
+    core = server.Core.__new__(server.Core)
+    core.db = db
+    r = {"from": -9999, "to": 99999}
+    assert norm(ph("year", **r)) == norm(core.do_year(r)), (what, "roční trasy")
 
 
 def test_import():
@@ -220,6 +224,33 @@ def test_nazvy():
     srv.server_close()
     until(lambda: "připojení" in ph("addrs", n=0)["why"])
     assert ph("addrs", n=0)["left"] == 1
+    ph.p.kill()
+
+
+def test_wiki():
+    hits = []
+
+    class W_(BaseHTTPRequestHandler):
+        def log_message(self, *a):
+            pass
+
+        def do_GET(self):
+            q = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
+            hits.append(q["ggscoord"][0])
+            b = json.dumps({"query": {"pages": [] if q["ggscoord"][0].startswith("1") else [{"pageid": 5, "title": "Zastávka", "index": 1, "extract": "Krátké."}, {"pageid": 7, "title": "Zámek Lednice", "index": 2, "extract": "Zámek " * 30}]}}).encode()
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(b)))
+            self.end_headers()
+            self.wfile.write(b)
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), W_)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    ph = Phone(f"127.0.0.1:{srv.server_port}")
+    a = {"key": "L", "la": 48.80212, "lo": 16.80587}
+    assert ph("wiki", **a)["title"] == "Zámek Lednice" and ph("wiki", **a)["id"] == 7 and hits == ["48.802|16.806"], hits
+    assert ph("wiki", key="N", la=1, lo=2) is None and ph("wiki", key="N", la=1, lo=2) is None and len(hits) == 2
+    ph("set", wiki=False)
+    assert ph("wiki", **{**a, "key": "X"}) is None and len(hits) == 2
+    srv.shutdown()
     ph.p.kill()
 
 

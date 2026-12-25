@@ -6,10 +6,10 @@ dump() { adb shell uiautomator dump /sdcard/u.xml >/dev/null 2>&1 || true; adb s
 has() { local i; for i in $(seq 15); do dump | grep -q "$1" && { echo "✔ vidím: $1"; return 0; }; sleep 2; done; echo "✘ nevidím: $1"; dump | grep -oE 'text="[^"]+"' | head -40; shot; adb logcat -d | grep -E "chromium|AndroidRuntime|$P" | grep -vE "AndroidRuntime: (>>>|Using|Leaving|Calling|Shutting)|nativeloader" | tail -30; exit 1; }
 tap() {
   local i H
-  has "text=\"$1\""
+  has "\(text\|content-desc\)=\"$1\""
   H=$(adb shell wm size | grep -oE '[0-9]+$' | tail -1)
   for i in 1 2 3 4; do
-    set -- "$1" $(dump | tr '>' '\n' | grep "text=\"$1\"" | head -1 | grep -oE 'bounds="[^"]+"' | grep -oE '[0-9]+')
+    set -- "$1" $(dump | tr '>' '\n' | grep "\(text\|content-desc\)=\"$1\"" | head -1 | grep -oE 'bounds="[^"]+"' | grep -oE '[0-9]+')
     # tlačítko pod okrajem má nulovou výšku nebo leží za hranou displeje
     if [ $(($5 - $3)) -gt 12 ] && [ "$5" -lt $((H * 97 / 100)) ]; then adb shell input tap $((($2 + $4) / 2)) $((($3 + $5) / 2)); sleep 2; return 0; fi
     adb shell input swipe 160 $((H * 7 / 10)) 160 $((H * 4 / 10)) 400; sleep 2
@@ -32,12 +32,17 @@ fi
 # pomalý emulátor může klepnutí spolknout, proto se zkouší znovu, ale jen dokud je tlačítko pořád vidět
 for pokus in 1 2 3; do
   tap "Vyzkoušet na ukázce"
-  for _ in $(seq 12); do D=$(dump); echo "$D" | grep -q "Mapa přes celou obrazovku" && break 2; sleep 2; done
+  for _ in $(seq 12); do D=$(dump); echo "$D" | grep -q "Zamíchat" && break 2; sleep 2; done
   echo "ukázka se po klepnutí neotevřela, pokus $pokus"
   echo "$D" | grep -q "Vyzkoušet na ukázce" || break
 done
-has "Domov"
+has "Tento den v historii\|Tenhle týden v historii"
 shot
+tap "Rok"
+has "Všechny roky"
+shot
+tap "Den"
+has "Domov"
 for t in Místa Fotky Statistiky Cloud; do tap "$t"; done
 has "Přihlásit v aplikaci"
 shot

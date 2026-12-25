@@ -16,7 +16,7 @@ public final class Pocitac {
     static File saved;
 
     public static void main(String[] a) throws Exception {
-        if (a.length > 2) { Cloud.OneDrive.GRAPH = "http://" + a[2] + "/graph"; Cloud.OneDrive.AUTH = "http://" + a[2] + "/ms"; Cloud.PCloud.SCHEME = "http"; Names.URL = "http://" + a[2] + "/nominatim"; Names.FAST = 20; Names.SLOW = a.length > 3 ? 300 : 60; }
+        if (a.length > 2) { Cloud.OneDrive.GRAPH = "http://" + a[2] + "/graph"; Cloud.OneDrive.AUTH = "http://" + a[2] + "/ms"; Cloud.PCloud.SCHEME = "http"; Names.URL = "http://" + a[2] + "/nominatim"; Core.WIKI = "http://" + a[2] + "/wiki"; Names.FAST = 20; Names.SLOW = a.length > 3 ? 300 : 60; }
         final File dir = new File(a[0]);
         final Core core = new Core(new Core.Host() {
             public List<Core.Src> pickFiles() { return files; }

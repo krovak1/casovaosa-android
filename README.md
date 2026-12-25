@@ -2,7 +2,7 @@
 
 Kde jsem byl den po dni, na mapě OpenStreetMap a s vlastními fotkami. Telefon i [program pro počítač](https://github.com/krovak1/casovaosa) sdílejí jednu databázi `casovaosa.db` ve vašem cloudu.
 
-- **Den, Místa, Fotky, Statistiky** stejně jako na počítači
+- **Domů, Den, Rok, Místa, Fotky, Statistiky** stejně jako na počítači
 - **Databáze** z OneDrivu, pCloudu nebo vlastního serveru (WebDAV), složku si vyberete sami, změny se slučují oběma směry
 - **Fotky** z OneDrivu, pCloudu a z telefonu
 - **Timeline.json** jde načíst rovnou v telefonu nebo poslat přes Sdílet
