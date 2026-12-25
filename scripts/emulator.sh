@@ -58,10 +58,11 @@ adb shell input keyevent KEYCODE_BACK; sleep 1; adb shell input keyevent KEYCODE
 # sledování na pozadí se skutečnou službou, poloha je podvržená
 for p in ACCESS_FINE_LOCATION ACCESS_COARSE_LOCATION ACCESS_BACKGROUND_LOCATION ACTIVITY_RECOGNITION POST_NOTIFICATIONS; do adb shell pm grant $P android.permission.$p; done
 adb shell cmd deviceidle whitelist +$P
-adb root; sleep 3; adb wait-for-device          # podvrhnout polohu smí jen root
+adb root; sleep 3; adb wait-for-device          # podvrhnout polohu smí jen systém
+adb shell appops set android android:mock_location allow
 adb shell cmd location set-location-enabled true
-for s in network gps; do adb shell cmd location providers add-test-provider $s; adb shell cmd location providers set-test-provider-enabled $s true; done
-jsem() { for s in network gps; do adb shell cmd location providers set-test-provider-location $s --location "$1,$2" --accuracy 10; done; }
+for s in network gps; do adb shell su 1000 cmd location providers add-test-provider $s; adb shell su 1000 cmd location providers set-test-provider-enabled $s true; done
+jsem() { for s in network gps; do adb shell su 1000 cmd location providers set-test-provider-location $s --location "$1,$2" --accuracy 10; done; }
 adb shell am start -W -n $P/.MainActivity
 tap "Nastavení"
 tap "Zapnuto"
