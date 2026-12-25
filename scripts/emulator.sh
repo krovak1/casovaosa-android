@@ -58,7 +58,7 @@ adb shell input keyevent KEYCODE_BACK; sleep 1; adb shell input keyevent KEYCODE
 # sledování na pozadí se skutečnou službou, poloha je podvržená
 for p in ACCESS_FINE_LOCATION ACCESS_COARSE_LOCATION ACCESS_BACKGROUND_LOCATION ACTIVITY_RECOGNITION POST_NOTIFICATIONS; do adb shell pm grant $P android.permission.$p; done
 adb shell cmd deviceidle whitelist +$P
-adb shell appops set shell android:mock_location allow
+adb root; sleep 3; adb wait-for-device          # podvrhnout polohu smí jen root
 adb shell cmd location set-location-enabled true
 for s in network gps; do adb shell cmd location providers add-test-provider $s; adb shell cmd location providers set-test-provider-enabled $s true; done
 jsem() { for s in network gps; do adb shell cmd location providers set-test-provider-location $s --location "$1,$2" --accuracy 10; done; }

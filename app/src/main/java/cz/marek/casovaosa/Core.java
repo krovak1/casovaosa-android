@@ -367,7 +367,7 @@ final class Core {
         }
     }
 
-    static String OVERPASS = "https://overpass-api.de/api/interpreter";
+    static String[] OVERPASS = {"https://overpass-api.de/api/interpreter", "https://overpass.private.coffee/api/interpreter"};       // druhý, když je první přetížený
     private static final String[] KINDS = {"shop", "amenity", "leisure", "tourism", "office", "craft", "healthcare", "historic", "railway"};
     private static final java.util.List<String> DULL = java.util.Arrays.asList("parking", "bench", "recycling", "parking_entrance", "bicycle_parking", "vending_machine", "waste_basket", "atm", "charging_station", "memorial");
 
@@ -375,7 +375,9 @@ final class Core {
     private Object near(double la, double lo) throws IOException {
         String q = String.format(java.util.Locale.ROOT, "[out:json][timeout:15];nwr(around:100,%.5f,%.5f)[\"name\"][~\"^(shop|amenity|leisure|tourism|office|craft|healthcare|historic|railway)$\"~\".\"];out center tags 80;", la, lo);
         List<Object> out = new ArrayList<>();
-        for (Object o : Json.list(Net.request(OVERPASS + "?" + Net.form("data", q), "GET", null, null).json().get("elements"))) {
+        Map<String, Object> j = null;
+        for (int i = 0; j == null; i++) try { j = Net.request(OVERPASS[i] + "?" + Net.form("data", q), "GET", null, null).json(); } catch (IOException e) { if (i == OVERPASS.length - 1) throw new CloudError("Podniky v okolí se teď nepodařilo zjistit."); }
+        for (Object o : Json.list(j.get("elements"))) {
             Map<String, Object> e = Json.map(o), t = Json.map(e.get("tags")), c = e.get("lat") != null ? e : Json.map(e.get("center"));
             String kind = "";
             for (String k : KINDS) if (kind.isEmpty()) kind = s(t, k);
