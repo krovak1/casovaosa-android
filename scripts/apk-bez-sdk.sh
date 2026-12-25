@@ -10,9 +10,21 @@ MIN=$(grep -m1 minSdk $G | tr -dc 0-9); TGT=$(grep -m1 targetSdk $G | tr -dc 0-9
 B=$(mktemp -d); trap 'rm -rf "$B"' EXIT
 JAR=/usr/lib/android-sdk/platforms/android-23/android.jar
 mkdir -p "$B"/{gen,cls,stub,dex} dist
-sed "s/<manifest /<manifest package=\"$PKG\" /" app/src/main/AndroidManifest.xml > "$B/AndroidManifest.xml"
+# foregroundServiceType (API 29) staré API nezná: přeloží se jako jiný číselný atribut a v hotovém manifestu se vymění jeho číslo
+sed -e "s/<manifest /<manifest package=\"$PKG\" /" -e 's/android:foregroundServiceType="location"/android:searchKeyphraseId="8"/' app/src/main/AndroidManifest.xml > "$B/AndroidManifest.xml"
 aapt package -f -m -J "$B/gen" -M "$B/AndroidManifest.xml" -S app/src/main/res -A app/src/main/assets -I $JAR -F "$B/a.apk" \
   --min-sdk-version "$MIN" --target-sdk-version "$TGT" --version-code "$CODE" --version-name "$VER"
+(cd "$B" && mkdir m && unzip -q a.apk AndroidManifest.xml -d m && python3 - <<'PY'
+b = open("m/AndroidManifest.xml", "rb").read()
+old, new = (0x0101045E).to_bytes(4, "little"), (0x01010599).to_bytes(4, "little")
+at = b.index(b"\x80\x01\x08\x00")            # tabulka čísel atributů
+n = int.from_bytes(b[at + 4:at + 8], "little")
+ids = b[at + 8:at + n]
+assert sum(ids[i:i + 4] == old for i in range(0, len(ids), 4)) == 1, [hex(int.from_bytes(ids[i:i + 4], "little")) for i in range(0, len(ids), 4)]
+i = next(i for i in range(0, len(ids), 4) if ids[i:i + 4] == old)
+open("m/AndroidManifest.xml", "wb").write(b[:at + 8 + i] + new + b[at + 12 + i:])
+PY
+aapt remove a.apk AndroidManifest.xml && cd m && aapt add ../a.apk AndroidManifest.xml >/dev/null)
 # třída novější než API 23, potřebná jen při překladu
 javac --release 8 -nowarn -d "$B/stub" test/stub/android/webkit/*.java 2>/dev/null
 mkdir -p "$B/src"; cp app/src/main/java/cz/marek/casovaosa/*.java "$B/src/"

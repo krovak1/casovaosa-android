@@ -14,9 +14,10 @@ public final class Pocitac {
     static String mime(byte[] b) { return b != null && b.length > 0 && b[0] == (byte) 0x3c ? "image/svg+xml" : "image/jpeg"; }
     static List<Core.Src> files = new ArrayList<>();
     static File saved;
+    static boolean on_;
 
     public static void main(String[] a) throws Exception {
-        if (a.length > 2) { Cloud.OneDrive.GRAPH = "http://" + a[2] + "/graph"; Cloud.OneDrive.AUTH = "http://" + a[2] + "/ms"; Cloud.PCloud.SCHEME = "http"; Names.URL = "http://" + a[2] + "/nominatim"; Core.WIKI = "http://" + a[2] + "/wiki"; Names.FAST = 20; Names.SLOW = a.length > 3 ? 300 : 60; }
+        if (a.length > 2) { Cloud.OneDrive.GRAPH = "http://" + a[2] + "/graph"; Cloud.OneDrive.AUTH = "http://" + a[2] + "/ms"; Cloud.PCloud.SCHEME = "http"; Names.URL = "http://" + a[2] + "/nominatim"; Core.WIKI = "http://" + a[2] + "/wiki"; Core.OVERPASS = "http://" + a[2] + "/overpass"; Names.FAST = 20; Names.SLOW = a.length > 3 ? 300 : 60; }
         final File dir = new File(a[0]);
         final Core core = new Core(new Core.Host() {
             public List<Core.Src> pickFiles() { return files; }
@@ -28,6 +29,8 @@ public final class Pocitac {
             public void theme(String n) { }
             public byte[] shrink(byte[] b, int s) { return new byte[]{(byte) 255, (byte) 216, (byte) 255, 'm'}; }
             public void busy(boolean on) { }
+            public void follow(boolean on) { on_ = on; }
+            public Map<String, Object> followState() { return Json.obj("on", on_, "run", on_, "fine", on_, "always", on_, "battery", false, "gps", true); }
             public void waitBack(AtomicBoolean c) { }
             public String webLogin(String u) { try { HttpURLConnection c = (HttpURLConnection) new URL(u).openConnection(); c.setInstanceFollowRedirects(false); return c.getHeaderField("Location"); } catch (IOException e) { return null; } }
             public void open(String u) { System.err.println("OPEN " + u); }
@@ -43,6 +46,7 @@ public final class Pocitac {
                 byte[] in = Net.all(x.getRequestBody(), 100_000_000);
                 if (p.equals("/test/files")) { files.clear(); for (final String f : new String(in, "UTF-8").split("\n")) files.add(new Core.Src() {
                     public String name() { return new File(f).getName(); } public long size() { return new File(f).length(); } public InputStream open() throws IOException { return new FileInputStream(f); } }); b = in; }
+                else if (p.equals("/test/walk")) b = Json.write(Chodec.go(core.track, Json.map(Json.parse(new String(in, "UTF-8"))))).getBytes("UTF-8");
                 else if (p.startsWith("/test/acc/")) { core.svc.get(p.substring(10)).save(Json.map(Json.parse(new String(in, "UTF-8")))); if (p.endsWith("od")) { Cloud.OneDrive o = (Cloud.OneDrive) core.svc.get("od"); o.access = "tok"; o.until = Long.MAX_VALUE; } b = in; }
                 else if (p.startsWith("/api/")) { b = core.call(p.substring(5), new String(in, "UTF-8")).getBytes("UTF-8"); t = "application/json"; }
                 else if (p.equals("/photo")) { Map<String, String> q = new HashMap<>(); for (String kv : x.getRequestURI().getRawQuery().split("&")) q.put(kv.split("=")[0], URLDecoder.decode(kv.substring(kv.indexOf('=') + 1), "UTF-8")); b = core.image(q.get("id"), "l".equals(q.get("s"))); t = mime(b); }

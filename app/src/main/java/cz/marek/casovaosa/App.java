@@ -14,6 +14,7 @@ public final class App extends Application {
         Net.UA = "CasovaOsa/" + v + " (Android; +https://github.com/krovak1/casovaosa-android)";
         phone = new Phone(this);
         core = new Core(phone, AndroidSql.OPEN, getFilesDir(), getCacheDir(), v);
+        Follow.start(this);
         new Thread("uklid") { @Override public void run() { core.trim(); } }.start();
     }
 }

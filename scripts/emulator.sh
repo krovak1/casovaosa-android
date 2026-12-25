@@ -19,7 +19,7 @@ tap() {
 # počítají se jen pády téhle aplikace, ne nástrojů emulátoru
 spadla() { grep -q "Process: $P" log.txt && grep -B2 -A25 "Process: $P" log.txt; }
 shot() { adb exec-out screencap -p > shot.png; if command -v convert >/dev/null; then echo "SNIMEK $(convert shot.png -resize 480x800 -quality 60 jpg:- | base64 -w0)"; fi; }
-adb install -r debug.apk
+adb install -r "${APK:-debug.apk}"
 adb logcat -c
 adb shell am start -W -n $P/.MainActivity
 has "Zatím tu nic není"
@@ -53,6 +53,33 @@ shot
 adb shell input keyevent KEYCODE_BACK
 sleep 2
 has "Přihlášení bylo zrušeno"
+adb shell input keyevent KEYCODE_BACK; sleep 1; adb shell input keyevent KEYCODE_BACK; sleep 2
+
+# sledování na pozadí se skutečnou službou, poloha je podvržená
+for p in ACCESS_FINE_LOCATION ACCESS_COARSE_LOCATION ACCESS_BACKGROUND_LOCATION ACTIVITY_RECOGNITION POST_NOTIFICATIONS; do adb shell pm grant $P android.permission.$p; done
+adb shell cmd deviceidle whitelist +$P
+adb shell appops set shell android:mock_location allow
+adb shell cmd location set-location-enabled true
+for s in network gps; do adb shell cmd location providers add-test-provider $s; adb shell cmd location providers set-test-provider-enabled $s true; done
+jsem() { for s in network gps; do adb shell cmd location providers set-test-provider-location $s --location "$1,$2" --accuracy 10; done; }
+adb shell am start -W -n $P/.MainActivity
+tap "Nastavení"
+tap "Zapnuto"
+tap "Pokračovat"
+has "Běží na pozadí"
+shot
+jsem 49.2000 16.6000
+adb shell input keyevent KEYCODE_HOME          # dál jen na pozadí
+for i in $(seq 0 40); do jsem 49.$((2000 + i * 9)) 16.6000; sleep 8; done
+adb shell dumpsys activity services $P | tee sluzba.txt | grep -E "isForeground|types=" || true
+grep -q "isForeground=true" sluzba.txt || { echo "✘ služba neběží v popředí"; exit 1; }
+adb shell dumpsys jobscheduler | grep -c "$P/.Watch"
+adb shell am start -W -n $P/.MainActivity
+sleep 4
+tap "Zpět"
+tap "Den"
+has "Autem\|Na kole\|Pěšky"
+shot
 adb logcat -d > log.txt
 if spadla; then exit 1; fi
 if grep "chromium.*Uncaught" log.txt; then exit 1; fi

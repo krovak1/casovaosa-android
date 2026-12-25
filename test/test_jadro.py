@@ -254,6 +254,76 @@ def test_wiki():
     ph.p.kill()
 
 
+HOME, WORK, SHOP = (49.2246, 16.582), (49.17, 16.606), (49.1895, 16.6135)
+
+
+def walk_day(b):
+    """Den napodobeného telefonu: domov, autem do práce, pěšky na oběd, obchod, domů. Pobyty se občas cuknou."""
+    h = lambda x: b + int(x * 3600)
+    w = [[h(0), *HOME, 1, 0, 1], [h(7), *HOME, 1, 0, 0], [h(7) + 120, 49.2248, 16.583, 0, 1.7, 0]]
+    a, t, n = (49.2248, 16.583), h(7) + 180, 11
+    for i in range(1, n + 1):
+        w.append([t, a[0] + (WORK[0] - a[0]) * (i - 1) / n, a[1] + (WORK[1] - a[1]) * (i - 1) / n, 0, 0, 0])
+        t += 45
+        w.append([t, a[0] + (WORK[0] - a[0]) * i / n, a[1] + (WORK[1] - a[1]) * i / n, 0, 0, 0])
+        t += 40 if i % 2 else 5
+    return w + [[t, *WORK, 1, .1, 1], [h(12), *WORK, 1, 0, 0], [h(12) + 1, *WORK, 0, 1.8, 0], [h(12.2), 49.1735, 16.611, 1, .2, 1], [h(12.7), 49.1735, 16.611, 0, 1.8, 0], [h(12.9), *WORK, 1, .1, 1],
+                [h(15.5), *WORK, 0, 0, 0], [h(15.8), *SHOP, 1, .3, 1], [h(16.6), *SHOP, 0, 0, 0], [h(17), *HOME, 1, .05, 1], [h(24), *HOME, 1, 0, 1]]
+
+
+def test_sledovani():
+    """Sledování: správné pobyty a cesty, GPS skoro jen cestou, sloučení s Googlem stejné jako na počítači, naučená odpověď."""
+    ph, d0 = Phone(), geo.ptime("2026-11-02T00:00:00Z")[0] // geo.DAY
+    use = []
+    for k in range(3):
+        r = json.loads(ph.post("/test/walk", json.dumps({"way": walk_day(int((d0 + k) * geo.DAY) - 3600), "seed": k})))
+        use.append(r["gps"] / 3600)
+        segs = ph("day", d=d0 + k)["segs"]
+        near = lambda g, p: geo.dist(g["la"], g["lo"], *p) < .08
+        vis = [g for g in segs if g["k"] == "v"]
+        assert near(vis[0], HOME) and near(vis[1], WORK) and near(vis[-1], HOME) and any(near(g, SHOP) for g in vis) and 6 <= len(vis) <= 7, (k, segs)
+        assert all(x["e"] <= y["s"] + 1 for x, y in zip(segs, segs[1:])), segs
+        car = segs[1]
+        assert car["k"] == "a" and 5.5 < car["km"] < 7.5 and car["m"] in ("car", "bike", "bus") and "q" not in vis[0], car
+        if k == 1:                                          # odpověď na jednu cestu platí i pro příští stejnou
+            for g in segs:
+                if g["k"] == "a" and g["km"] > 5 and g["s"] < car["e"]:
+                    ph("fix", k="a", s=g["s"], e=g["e"], m="bus")
+            assert ph("day", d=d0 + k)["segs"][1]["m"] == "bus"
+        if k == 2:
+            assert car["m"] == "bus" and "q" not in car, car
+    print("  GPS zapnutá denně (h):", [round(x, 1) for x in use], "z toho opravdu v pohybu asi 1.3 h")
+    assert max(use) < 2.2, use
+    # export z Googlu ke stejným dnům: v telefonu i na počítači vyjde totéž a nic není dvakrát
+    iso = lambda t: geo.time.strftime("%Y-%m-%dT%H:%M:%S.000+01:00", geo.time.gmtime(t))
+    b = int(d0 * geo.DAY)
+    ll = lambda p: {"latLng": f"{p[0]}°, {p[1]}°"}
+    g = V.put("nove.json", {"semanticSegments": [
+        {"startTime": iso(b), "endTime": iso(b + 25200), "visit": {"topCandidate": {"placeId": "H", "semanticType": "HOME", "placeLocation": ll(HOME)}}},
+        {"startTime": iso(b + 25200), "endTime": iso(b + 26500), "activity": {"start": ll(HOME), "end": ll(WORK), "distanceMeters": 6500, "topCandidate": {"type": "IN_BUS"}}},
+        {"startTime": iso(b + 26500), "endTime": iso(b + 43000), "visit": {"topCandidate": {"placeId": "W", "semanticType": "WORK", "placeLocation": ll(WORK)}}}]})
+    pc = DB(Path(tempfile.mkdtemp()) / "p.db")
+    ph("export")
+    bak = next((ph.dir).glob("*.db"))
+    pc.merge_file(bak)
+    assert [json.loads(s) for _, s in pc.sums()] and norm(pc.day(d0)["segs"]) == norm(ph("day", d=d0)["segs"])
+    pc.add_days(geo.parse(g))
+    ph.load(g)
+    for d in range(int(d0), int(d0) + 3):
+        assert norm(pc.day(d)["segs"]) == norm(ph("day", d=d)["segs"]), geo.day_iso(d)
+        s = pc.day(d)["segs"]
+        assert all(x["e"] <= y["s"] + 1 for x, y in zip(s, s[1:])), s
+    s = pc.day(d0)["segs"]
+    assert s[0]["pid"] == "H" and s[1]["m"] == "bus" and s[2]["pid"] == "W" and any(x.get("t") for x in s[3:]), s
+    # oprava na počítači se přes databázi dostane do telefonu
+    e = next(x for x in s if x["k"] == "v" and geo.dist(x["la"], x["lo"], *SHOP) < .08)
+    pc.fix({"k": "v", "s": e["s"], "e": e["e"], "w": 9e9, "nm": "Datart", "la": SHOP[0], "lo": SHOP[1], "sub": ["Albert"]})
+    pc.snapshot(bak)
+    ph.load(bak)
+    assert norm(pc.day(d0)) and norm(pc.day(d0)["segs"]) == norm(ph("day", d=d0)["segs"]) and any(x.get("nm") == "Datart" for x in ph("day", d=d0)["segs"])
+    ph.p.kill()
+
+
 def test_ukazka():
     ph = Phone()
     ph("demo")

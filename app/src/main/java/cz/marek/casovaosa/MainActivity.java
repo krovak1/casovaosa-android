@@ -78,7 +78,7 @@ public final class MainActivity extends Activity {
         if (state == null) take(getIntent());
     }
 
-    @Override protected void onResume() { super.onResume(); visible = true; }
+    @Override protected void onResume() { super.onResume(); visible = true; Follow.start(getApplicationContext()); }
     @Override protected void onPause() { visible = false; super.onPause(); }
 
     @Override protected void onNewIntent(Intent i) { super.onNewIntent(i); take(i); }

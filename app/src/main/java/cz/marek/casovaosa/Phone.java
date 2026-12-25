@@ -96,6 +96,33 @@ final class Phone implements Core.Host {
 
     @Override public void busy(final boolean on) { final MainActivity a = MainActivity.current; if (a != null) a.runOnUiThread(new Runnable() { @Override public void run() { a.keepOn(on); } }); }
 
+    // ---------------------------------------------------------------- sledování polohy
+    @Override public Map<String, Object> followState() {
+        android.location.LocationManager lm = (android.location.LocationManager) c.getSystemService(Context.LOCATION_SERVICE);
+        android.os.PowerManager pm = (android.os.PowerManager) c.getSystemService(Context.POWER_SERVICE);
+        return Json.obj("on", Json.yes(App.core.conf.load().get("follow")), "run", Follow.running, "fine", Follow.fine(c), "always", Follow.always(c),
+            "steps", Build.VERSION.SDK_INT < 29 || has("android.permission.ACTIVITY_RECOGNITION"), "battery", pm.isIgnoringBatteryOptimizations(c.getPackageName()),
+            "gps", lm.isProviderEnabled(android.location.LocationManager.GPS_PROVIDER) || lm.isProviderEnabled(android.location.LocationManager.NETWORK_PROVIDER));
+    }
+
+    @Override public void follow(boolean on) throws IOException {
+        if (!on) { App.core.conf.set("follow", false); App.core.track.flush(); Follow.stop(c); return; }
+        MainActivity w = window();
+        int api = Build.VERSION.SDK_INT;
+        List<String> p = new ArrayList<>(java.util.Arrays.asList("android.permission.ACCESS_FINE_LOCATION", "android.permission.ACCESS_COARSE_LOCATION"));
+        if (api >= 29) p.add("android.permission.ACTIVITY_RECOGNITION");
+        if (api >= 33) p.add("android.permission.POST_NOTIFICATIONS");
+        if (!Follow.fine(c) || api >= 29 && !has("android.permission.ACTIVITY_RECOGNITION") || api >= 33 && !has("android.permission.POST_NOTIFICATIONS")) w.permit(p.toArray(new String[0]));
+        if (!Follow.fine(c)) throw new Net.CloudError("Bez povolení k přesné poloze to nejde. Povolit ho jde v nastavení telefonu u aplikace Časová osa.");
+        if (!Follow.always(c)) w.permit(new String[]{"android.permission.ACCESS_BACKGROUND_LOCATION"});        // „vždy“ se smí žádat až samostatně
+        App.core.conf.set("follow", true);
+        if (!((android.os.PowerManager) c.getSystemService(Context.POWER_SERVICE)).isIgnoringBatteryOptimizations(c.getPackageName()))
+            w.ask(new Intent("android.settings.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS", Uri.parse("package:" + c.getPackageName())));
+        waitBack(new AtomicBoolean());
+        Follow.start(c);
+        for (int i = 0; i < 20 && !Follow.running; i++) Cloud.sleep(100);
+    }
+
     // ---------------------------------------------------------------- fotky
     @Override public byte[] shrink(byte[] image, int size) {
         BitmapFactory.Options o = new BitmapFactory.Options();

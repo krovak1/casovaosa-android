@@ -36,6 +36,10 @@ final class Core {
         byte[] shrink(byte[] image, int size);
         /** Během dlouhé práce nesmí zhasnout displej, na pozadí by Android odřízl internet. */
         void busy(boolean on);
+        /** Zapne nebo vypne sledování polohy; při zapnutí se postupně zeptá na povolení. */
+        void follow(boolean on) throws IOException;
+        /** Stav sledování a povolení pro okno. */
+        Map<String, Object> followState();
     }
 
     /** Hotový text JSON, který se už znovu nepřevádí. */
@@ -54,6 +58,7 @@ final class Core {
     private final Timer timer = new Timer(true);
     private TimerTask pending;
     final Names names;
+    final Track track;
 
     Core(Host host, Sql.Opener sql, File dir, File cache, String version) {
         this.host = host; this.dir = dir; this.cache = cache; this.version = version;
@@ -63,6 +68,7 @@ final class Core {
         conf = new Conf(dir);
         db = new Store(sql, new File(dir, Conf.CLOUD_FILE));
         for (Cloud c : new Cloud[]{new Cloud.OneDrive(dir), new Cloud.PCloud(dir), new Cloud.Dav(dir)}) svc.put(c.id, c);
+        track = new Track(db);
         names = new Names(db, conf, new Runnable() { public void run() { autosync(4); } });
     }
 
@@ -238,6 +244,7 @@ final class Core {
                 m.put("demo", Json.yes(db.get("demo")));
                 m.put("counts", db.counts());
                 m.put("cloud", c);
+                m.put("follow", host.followState());
                 m.put("local", Json.obj("key", "phone", "title", "Tento telefon", "sub", "fotky uložené v telefonu"));
                 return m;
             }
@@ -245,7 +252,9 @@ final class Core {
                 try { return image(s(a, "id"), Json.yes(a.get("big"))) != null ? "" : "Náhled není k dispozici."; } catch (IOException e) { return Json.str(e.getMessage()); }
             case "job": return new HashMap<>(job);
             case "cancel": cancel.set(true); return null;
-            case "days": return new Raw(db.overview());
+            case "days":
+                if (Json.yes(conf.load().get("follow"))) { track.flush(); track.build(System.currentTimeMillis() / 1000); }
+                return new Raw(db.overview());
             case "day": {
                 int d = (int) Json.num(a.get("d"));
                 Geo.Day r = db.day(d);
@@ -270,6 +279,20 @@ final class Core {
                 }
                 return new Raw(b.append(']').toString());
             }
+            case "follow":
+                host.follow(Json.yes(a.get("on")));
+                if (Json.yes(a.get("on")) && s(conf.load(), "autosync").isEmpty())
+                    for (Cloud c : svc.values()) if (c.logged() && db.get("last-" + c.id) != null) { conf.set("autosync", c.id); break; }      // zapsané dny se mají do cloudu ukládat samy
+                return host.followState();
+            case "fix": {
+                Map<String, Object> f = Json.obj("k", s(a, "k").equals("a") ? "a" : "v", "s", Json.lng(a.get("s")), "e", Json.lng(a.get("e")), "w", Geo.round(Store.now(), 3));
+                for (String k : new String[]{"m", "nm", "pid", "la", "lo", "sub", "x", "n"}) if (a.get(k) != null && !"".equals(a.get(k)) && !Boolean.FALSE.equals(a.get(k))) f.put(k, a.get(k));
+                db.fix(f);
+                track.forget();
+                autosync(20);
+                return null;
+            }
+            case "near": return near(Json.num(a.get("la")), Json.num(a.get("lo")));
             case "wiki": return wiki(a);
             case "name": db.name(s(a, "key"), Json.num(a.get("la")), Json.num(a.get("lo")), (String) a.get("name"), null); autosync(20); return null;
             case "address": return Json.obj("addr", names.ask(s(a, "key"), Json.num(a.get("la")), Json.num(a.get("lo"))));
@@ -282,6 +305,7 @@ final class Core {
                 names.queue(new ArrayList<Object>(), new ArrayList<Object>());
                 conf.set("folders", Json.obj());
                 db.wipe();
+                track.reset();
                 File[] l = thumbs.listFiles();
                 if (l != null) for (File f : l) f.delete();
                 return null;
@@ -320,6 +344,7 @@ final class Core {
                 if (a.get("theme") != null) { conf.set("theme", s(a, "theme")); host.theme(s(a, "theme")); }
                 if (a.get("autosync") != null) { conf.set("autosync", s(a, "autosync")); autosync(1); }
                 if (a.get("names") != null) conf.set("names", Json.yes(a.get("names")));
+                if (a.get("hint") != null) conf.set("hint", Json.yes(a.get("hint")));
                 if (a.get("wiki") != null) conf.set("wiki", Json.yes(a.get("wiki")));
                 return null;
             case "dbdir":
@@ -340,6 +365,51 @@ final class Core {
             case "export": return export(a);
             default: throw new CloudError("Neznámé volání " + name);
         }
+    }
+
+    static String OVERPASS = "https://overpass-api.de/api/interpreter";
+    private static final String[] KINDS = {"shop", "amenity", "leisure", "tourism", "office", "craft", "healthcare", "historic", "railway"};
+    private static final java.util.List<String> DULL = java.util.Arrays.asList("parking", "bench", "recycling", "parking_entrance", "bicycle_parking", "vending_machine", "waste_basket", "atm", "charging_station", "memorial");
+
+    /** Podniky a místa v okolí z OpenStreetMap, když se uživatel rozhoduje, kde byl. */
+    private Object near(double la, double lo) throws IOException {
+        String q = String.format(java.util.Locale.ROOT, "[out:json][timeout:15];nwr(around:100,%.5f,%.5f)[\"name\"][~\"^(shop|amenity|leisure|tourism|office|craft|healthcare|historic|railway)$\"~\".\"];out center tags 80;", la, lo);
+        List<Object> out = new ArrayList<>();
+        for (Object o : Json.list(Net.request(OVERPASS + "?" + Net.form("data", q), "GET", null, null).json().get("elements"))) {
+            Map<String, Object> e = Json.map(o), t = Json.map(e.get("tags")), c = e.get("lat") != null ? e : Json.map(e.get("center"));
+            String kind = "";
+            for (String k : KINDS) if (kind.isEmpty()) kind = s(t, k);
+            if (c.get("lat") == null || DULL.contains(kind)) continue;
+            out.add(Json.obj("pid", "osm:" + e.get("type") + "/" + e.get("id"), "nm", t.get("name"), "la", c.get("lat"), "lo", c.get("lon"), "t", kind, "km", Geo.round(Geo.dist(la, lo, Json.num(c.get("lat")), Json.num(c.get("lon"))), 4)));
+        }
+        java.util.Collections.sort(out, new java.util.Comparator<Object>() { public int compare(Object x, Object y) { return Double.compare(Json.num(Json.map(x).get("km")), Json.num(Json.map(y).get("km"))); } });
+        return out.size() > 40 ? new ArrayList<>(out.subList(0, 40)) : out;
+    }
+
+    /** Uložení do cloudu z naplánované úlohy, když okno neběží. Čeká na dokončení. */
+    void syncNow() {
+        String sid = Json.str(conf.load().get("autosync"));
+        Cloud c = svc.get(sid);
+        if (c == null || !c.logged() || Json.yes(db.get("demo"))) return;
+        track.flush();
+        track.build(System.currentTimeMillis() / 1000);
+        if (Json.num(db.get("dirty")) <= Json.num(db.get("synced-" + sid))) return;
+        autosync(0);
+        for (int i = 0; i < 600; i++) { Cloud.sleep(500); if (i > 4 && !Json.yes(job.get("on"))) return; }
+    }
+
+    /** Kolik otázek z posledních tří dnů čeká na odpověď. */
+    int questions() {
+        int n = 0;
+        long d = Math.floorDiv(System.currentTimeMillis() / 1000 + Geo.localOff(System.currentTimeMillis() / 1000.0), (long) Geo.DAY);
+        try {
+            for (Object[] r : db.sums()) if (Json.lng(r[0]) > d - 3) {
+                Map<String, Object> m = Json.map(Json.parse((String) r[1]));
+                n += Json.list(m.get("q")).size();
+                for (Object v : Json.list(m.get("v"))) if (Json.num(Json.map(v).get("q")) != 0) n++;
+            }
+        } catch (IOException ignored) { }
+        return n;
     }
 
     static String WIKI = "https://cs.wikipedia.org/w/api.php";

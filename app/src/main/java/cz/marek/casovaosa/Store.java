@@ -19,6 +19,8 @@ final class Store {
         "CREATE TABLE IF NOT EXISTS photos(id TEXT PRIMARY KEY, src TEXT, w INTEGER, la REAL, lo REAL, name TEXT, ref TEXT, video INTEGER, upd REAL)",
         "CREATE INDEX IF NOT EXISTS photos_w ON photos(w)",
         "CREATE TABLE IF NOT EXISTS meta(k TEXT PRIMARY KEY, v TEXT)"};
+    /** Syrové body ze sledování za posledních pár dnů; zůstávají jen v telefonu. */
+    private static final String RAW = "CREATE TABLE IF NOT EXISTS raw(t INTEGER PRIMARY KEY, la REAL, lo REAL, acc REAL, sp REAL, st INTEGER, off INTEGER, h INTEGER)";
     private static final String PUT = "REPLACE INTO days VALUES(?,?,?,?)", PHOTO = "REPLACE INTO photos VALUES(?,?,?,?,?,?,?,?,?)";
 
     private final Sql c;
@@ -28,7 +30,7 @@ final class Store {
     volatile int addrs;
     private final Sql.Opener opener;
 
-    Store(Sql.Opener opener, File f) { this.opener = opener; c = open(f); }
+    Store(Sql.Opener opener, File f) { this.opener = opener; c = open(f); c.exec(RAW); }
 
     private Sql open(File f) { Sql s = opener.open(f); for (String q : SCHEMA) s.exec(q); return s; }
 
@@ -70,6 +72,35 @@ final class Store {
         if (n[0] > 0) touch();
         return n[0];
     }
+
+    /** Oprava nebo odpověď uživatele: uloží se ke každému dni, kterého se úsek týká. */
+    void fix(final Map<String, Object> f) throws IOException {
+        tx(new Tx() { public void run() throws IOException {
+            for (int d = (int) Math.floorDiv(Geo.l(f, "s"), (long) Geo.DAY); d <= Math.floorDiv(Geo.l(f, "e") - 1, (long) Geo.DAY); d++) {
+                Geo.Day r = day(d);
+                if (r != null) put(c, d, Geo.fixed(r, f), now());
+            }
+        } });
+        touch();
+    }
+
+    // ---------------------------------------------------------------- sledování polohy
+    synchronized void rawAdd(List<Track.P> l) {
+        c.begin();
+        boolean ok = false;
+        try { for (Track.P p : l) c.exec("REPLACE INTO raw VALUES(?,?,?,?,?,?,?,?)", p.t, p.la, p.lo, p.acc, p.sp, p.st, (long) p.off, p.still ? 1L : 0L); ok = true; } finally { c.end(ok); }
+    }
+
+    synchronized List<Track.P> raw(long from) {
+        List<Track.P> l = new ArrayList<>();
+        for (Object[] r : c.query("SELECT t,la,lo,acc,sp,st,off,h FROM raw WHERE t>=? ORDER BY t", from))
+            l.add(new Track.P(Json.lng(r[0]), Json.num(r[1]), Json.num(r[2]), Json.num(r[3]), Json.num(r[4]), Json.lng(r[5]), (int) Json.lng(r[6]), Json.lng(r[7]) != 0));
+        return l;
+    }
+
+    synchronized void rawDrop(long before) { c.exec("DELETE FROM raw WHERE t<?", before); }
+
+    synchronized List<Object[]> sums() { return c.query("SELECT d,sum FROM days ORDER BY d"); }
 
     synchronized List<Object[]> between(long a, long b) { return c.query("SELECT d,data FROM days WHERE d BETWEEN ? AND ? ORDER BY d", a, b); }
 
@@ -123,7 +154,7 @@ final class Store {
             l.add(Json.arr(r));
         }
         Set<Integer> old = new HashSet<>(), all = new HashSet<>();
-        for (Object[] r : c.query("SELECT d FROM days WHERE data LIKE '%\"g\":2%'")) old.add(((Long) r[0]).intValue());
+        for (Object[] r : c.query("SELECT d FROM days WHERE data LIKE '%\"g\":2%' AND data NOT LIKE '%\"fix\"%'")) old.add(((Long) r[0]).intValue());
         for (Object[] r : c.query("SELECT d FROM days")) all.add(((Long) r[0]).intValue());
         for (int d : old) if (!by.containsKey(d)) c.exec("DELETE FROM days WHERE d=?", (long) d);
         for (Map.Entry<Integer, List<Object>> e : by.entrySet()) {
@@ -147,7 +178,7 @@ final class Store {
 
     // ---------------------------------------------------------------- celek
     void wipe() throws IOException {
-        tx(new Tx() { public void run() { for (String t : new String[]{"days", "places", "photos", "meta"}) c.exec("DELETE FROM " + t); } });
+        tx(new Tx() { public void run() { for (String t : new String[]{"days", "places", "photos", "meta", "raw"}) c.exec("DELETE FROM " + t); } });
         synchronized (this) { c.exec("VACUUM"); }
     }
 

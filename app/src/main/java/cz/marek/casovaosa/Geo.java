@@ -116,12 +116,30 @@ final class Geo {
         final List<Map<String, Object>> segs = new ArrayList<>();
         final List<Object> pts = new ArrayList<>();
 
-        Map<String, Object> json() { return Json.obj("segs", segs, "pts", pts); }
+        /** Vrstvy dne; null = není potřeba je držet zvlášť. */
+        Day o, i;
+        /** Má vrstva vlastní body? Jinak platí body celého dne. */
+        boolean has = true;
+        final List<Map<String, Object>> fix = new ArrayList<>();
+
+        Map<String, Object> json() {
+            Map<String, Object> m = Json.obj("segs", segs);
+            if (has) m.put("pts", pts);
+            if (o != null) m.put("o", o.json());
+            if (i != null) m.put("i", i.json());
+            if (!fix.isEmpty()) m.put("fix", fix);
+            return m;
+        }
 
         static Day of(Object o) {
             Day d = new Day();
             for (Object g : Json.list(Json.map(o).get("segs"))) d.segs.add(Json.map(g));
-            d.pts.addAll(Json.list(Json.map(o).get("pts")));
+            Map<String, Object> m = Json.map(o);
+            d.pts.addAll(Json.list(m.get("pts")));
+            d.has = m.get("pts") != null;
+            if (m.get("o") != null) d.o = of(m.get("o"));
+            if (m.get("i") != null) d.i = of(m.get("i"));
+            for (Object f : Json.list(m.get("fix"))) d.fix.add(Json.map(f));
             return d;
         }
     }
@@ -393,38 +411,178 @@ final class Geo {
         return out;
     }
 
-    static Day merge(Day old, Day neu) {
-        if (old == null) old = new Day();
+    private static final Comparator<Map<String, Object>> ORDER = new Comparator<Map<String, Object>>() {
+        public int compare(Map<String, Object> a, Map<String, Object> b) { int c = Long.compare(l(a, "s"), l(b, "s")); return c != 0 ? c : Long.compare(l(a, "e"), l(b, "e")); }
+    };
+
+    /** Sloučí dvě verze jedné vrstvy. Novější úsek nahradí starší, se kterým se překrývá; nic dalšího se neztrácí. */
+    static Day base(Day old, Day neu, boolean own) {
         List<Map<String, Object>> uniq = new ArrayList<>(), keep = new ArrayList<>();
         Set<String> seen = new HashSet<>();
         for (Map<String, Object> g : neu.segs) if (g(g) == 0 && seen.add(g.get("k") + "|" + l(g, "s") + "|" + l(g, "e"))) uniq.add(new LinkedHashMap<>(g));
         for (Map<String, Object> g : old.segs) {
             if (g(g) != 0) continue;
+            long lim = own ? Math.min(60, (l(g, "e") - l(g, "s")) / 2) : 60;
             Map<String, Object> r = null;
-            for (Map<String, Object> x : uniq) if (Math.min(l(g, "e"), l(x, "e")) - Math.max(l(g, "s"), l(x, "s")) > 60) { r = x; break; }
+            for (Map<String, Object> x : uniq) if (over(g, x) > lim) { r = x; break; }
             if (r == null) keep.add(g);
-            else if ("v".equals(r.get("k")) && "v".equals(g.get("k")))
+            else if (!own && "v".equals(r.get("k")) && "v".equals(g.get("k")))
                 for (String f : new String[]{"nm", "ad", "pid", "ty"}) if (g.get(f) != null && r.get(f) == null) r.put(f, g.get(f));
         }
         Day out = new Day();
         out.segs.addAll(keep);
         out.segs.addAll(uniq);
-        Collections.sort(out.segs, new Comparator<Map<String, Object>>() {
-            public int compare(Map<String, Object> a, Map<String, Object> b) { int c = Long.compare(l(a, "s"), l(b, "s")); return c != 0 ? c : Long.compare(l(a, "e"), l(b, "e")); }
-        });
+        Collections.sort(out.segs, ORDER);
         TreeMap<Long, Object> pts = new TreeMap<>();
         for (Object p : old.pts) pts.put((long) p(p, 0), p);
         for (Object p : neu.pts) pts.put((long) p(p, 0), p);
         out.pts.addAll(clean(new ArrayList<>(pts.values())));
-        if (out.segs.isEmpty() && !out.pts.isEmpty()) out.segs.addAll(derive(out.pts, 1));
+        if (out.segs.isEmpty() && !out.pts.isEmpty() && !own) out.segs.addAll(derive(out.pts, 1));
         return out;
     }
+
+    // ---- vrstvy dne, stejně jako v geo.py: o = zapsal telefon, i = import z Googlu, fix = opravy uživatele
+    private static long over(Map<String, Object> a, Map<String, Object> b) { return Math.min(l(a, "e"), l(b, "e")) - Math.max(l(a, "s"), l(b, "s")); }
+
+    private static Day layer(Day x, Day rec) {
+        Day d = new Day();
+        if (x != null) { d.segs.addAll(x.segs); d.pts.addAll(x.has ? x.pts : rec.pts); }
+        return d;
+    }
+
+    private static Day[] layers(Day rec) {
+        if (rec == null) return new Day[]{new Day(), new Day()};
+        if (rec.o != null || rec.i != null) return new Day[]{layer(rec.o, rec), layer(rec.i, rec)};
+        Day o = new Day(), i = new Day();
+        boolean real = false;
+        for (Map<String, Object> g : rec.segs) if (Json.num(g.get("t")) != 0) o.segs.add(g); else { i.segs.add(g); real |= g(g) == 0; }
+        (!o.segs.isEmpty() && !real ? o : i).pts.addAll(rec.pts);
+        return new Day[]{o, i};
+    }
+
+    private static List<Map<String, Object>> fixes(List<Map<String, Object>> a, List<Map<String, Object>> b) {
+        List<Map<String, Object>> all = new ArrayList<>(a), out = new ArrayList<>();
+        all.addAll(b);
+        Collections.sort(all, new Comparator<Map<String, Object>>() { public int compare(Map<String, Object> x, Map<String, Object> y) { int c = Double.compare(d(y, "w"), d(x, "w")); return c != 0 ? c : ORDER.compare(x, y); } });
+        next:
+        for (Map<String, Object> f : all) {
+            for (Map<String, Object> x : out) if (f.get("k").equals(x.get("k")) && over(f, x) * 2 >= Math.min(l(f, "e") - l(f, "s"), l(x, "e") - l(x, "s"))) continue next;
+            out.add(f);
+        }
+        Collections.sort(out, new Comparator<Map<String, Object>>() { public int compare(Map<String, Object> x, Map<String, Object> y) { int c = ORDER.compare(x, y); return c != 0 ? c : Json.str(x.get("k")).compareTo(Json.str(y.get("k"))); } });
+        return out;
+    }
+
+    private static boolean on(Object v) { return v != null && !"".equals(v) && !Boolean.FALSE.equals(v) && !(v instanceof Number && ((Number) v).doubleValue() == 0); }
+
+    private static List<Map<String, Object>> apply(List<Map<String, Object>> segs, List<Map<String, Object>> fix) {
+        List<Map<String, Object>> out = new ArrayList<>();
+        for (Map<String, Object> g : segs) {
+            Map<String, Object> best = null;
+            long bo = 0, n = l(g, "e") - l(g, "s");
+            for (Map<String, Object> f : fix) {
+                long o = over(f, g);
+                if (f.get("k").equals(g.get("k")) && o > bo && o * 2 >= ("a".equals(g.get("k")) ? n : Math.min(n, l(f, "e") - l(f, "s")))) { best = f; bo = o; }
+            }
+            if (best != null) {
+                if (on(best.get("x"))) continue;
+                g = new LinkedHashMap<>(g);
+                g.remove("q");
+                if (on(best.get("nm"))) for (String k : new String[]{"pid", "ad", "ty", "nm"}) g.remove(k);
+                if (!on(best.get("n"))) { for (String k : new String[]{"m", "nm", "pid", "ad", "ty", "la", "lo", "sub"}) if (on(best.get(k))) g.put(k, best.get(k)); g.put("u", 1L); }
+            }
+            out.add(g);
+        }
+        return out;
+    }
+
+    private static List<Object> cut(List<Object> P, double a, double z) { List<Object> r = new ArrayList<>(); for (Object p : P) { double t = p(p, 0); if (t >= a && t < z) r.add(p); } return r; }
+
+    /** Google má přednost tam, kde něco ví; mezery vyplní telefon. Body trasy se berou z podrobnějšího zdroje. */
+    private static Day compose(Day o, Day i) {
+        Day out = new Day();
+        List<Map<String, Object>> real = new ArrayList<>();
+        for (Map<String, Object> g : i.segs) if (g(g) == 0) real.add(new LinkedHashMap<>(g));
+        if (o.segs.isEmpty() && o.pts.isEmpty()) { out.segs.addAll(i.segs); out.pts.addAll(i.pts); return out; }
+        if (real.isEmpty()) { out.segs.addAll(o.segs); out.pts.addAll(o.pts.isEmpty() ? i.pts : o.pts); return out; }
+        List<long[]> iv = new ArrayList<>(), ends = new ArrayList<>();
+        for (Map<String, Object> g : real) ends.add(new long[]{l(g, "s"), l(g, "e")});
+        List<long[]> by = new ArrayList<>(ends);
+        Collections.sort(by, new Comparator<long[]>() { public int compare(long[] a, long[] b) { return Long.compare(a[0], b[0]); } });
+        for (long[] e : by) { long[] z = iv.isEmpty() ? null : iv.get(iv.size() - 1); if (z != null && e[0] <= z[1]) z[1] = Math.max(z[1], e[1]); else iv.add(e.clone()); }
+        out.segs.addAll(real);
+        for (Map<String, Object> g : o.segs) {
+            long s = l(g, "s"), ge = l(g, "e"), n = ge - s;
+            for (int q = 0; q <= iv.size(); q++) {
+                long a = q < iv.size() ? iv.get(q)[0] : ge, z = q < iv.size() ? iv.get(q)[1] : ge, e = Math.min(a, ge);
+                if (e > s) {
+                    long m = e - s;
+                    if ("v".equals(g.get("k"))) {
+                        Map<String, Object> nb = null;
+                        for (int r = 0; r < real.size() && nb == null; r++) {
+                            Map<String, Object> x = real.get(r);
+                            if ("v".equals(x.get("k")) && (Math.abs(ends.get(r)[1] - s) <= 60 || Math.abs(ends.get(r)[0] - e) <= 60) && dist(d(x, "la"), d(x, "lo"), d(g, "la"), d(g, "lo")) < .15) nb = x;
+                        }
+                        if (nb != null) { nb.put("s", Math.min(l(nb, "s"), s)); nb.put("e", Math.max(l(nb, "e"), e)); }
+                        else if (m >= 300 || m == n) out.segs.add(piece(g, s, e));
+                    } else if (m * 10 >= n * 6) { Map<String, Object> x = piece(g, s, e); x.put("km", round(d(g, "km") * m / n, 3)); out.segs.add(x); }
+                }
+                s = Math.max(s, z);
+            }
+        }
+        Collections.sort(out.segs, ORDER);
+        TreeMap<Long, Object> pts = new TreeMap<>();
+        double at = -1e18;
+        for (int q = 0; q <= iv.size(); q++) {
+            double a = q < iv.size() ? iv.get(q)[0] : 1e18;
+            List<Object> c = cut(o.pts, at, a);
+            for (Object p : c.isEmpty() ? cut(i.pts, at, a) : c) pts.put((long) p(p, 0), p);
+            if (q < iv.size()) at = iv.get(q)[1];
+        }
+        for (long[] e : ends) { List<Object> x = cut(o.pts, e[0], e[1]), y = cut(i.pts, e[0], e[1]); for (Object p : x.size() * 2 > y.size() * 3 ? x : y) pts.put((long) p(p, 0), p); }
+        out.pts.addAll(clean(new ArrayList<>(pts.values())));
+        return out;
+    }
+
+    private static Map<String, Object> piece(Map<String, Object> g, long s, long e) { Map<String, Object> x = new LinkedHashMap<>(g); x.put("s", s); x.put("e", e); return x; }
+
+    private static Day build(Day o, Day i, List<Map<String, Object>> fix) {
+        boolean hasO = !o.segs.isEmpty() || !o.pts.isEmpty();
+        if (hasO) { Day x = new Day(); for (Map<String, Object> g : i.segs) if (g(g) != 2) x.segs.add(g); x.pts.addAll(i.pts); i = x; }
+        boolean hasI = !i.segs.isEmpty() || !i.pts.isEmpty();
+        Day c = compose(o, i), r = new Day();
+        r.segs.addAll(apply(c.segs, fix));
+        r.pts.addAll(c.pts);
+        r.fix.addAll(fix);
+        if (hasO && hasI) { o.has = i.has = true; r.o = o; r.i = i; }
+        else if (!fix.isEmpty()) { Day x = new Day(); x.has = false; x.segs.addAll((hasO ? o : i).segs); if (hasO) r.o = x; else r.i = x; }
+        return r;
+    }
+
+    private static boolean plain(Day d) {
+        if (d == null) return true;
+        if (d.o != null || d.i != null || !d.fix.isEmpty()) return false;
+        for (Map<String, Object> g : d.segs) if (Json.num(g.get("t")) != 0) return false;
+        return true;
+    }
+
+    /** Přidá ke dni nová data ze souboru, z cloudu nebo z telefonu. */
+    static Day merge(Day old, Day neu) {
+        if (plain(old) && plain(neu)) return base(old == null ? new Day() : old, neu, false);
+        Day[] a = layers(old), b = layers(neu);
+        Day i = base(a[1], b[1], false);
+        if (i.segs.isEmpty()) i = b[1].segs.isEmpty() ? a[1] : b[1];          // zastávky podle fotek
+        return build(base(a[0], b[0], true), i, fixes(old == null ? new ArrayList<Map<String, Object>>() : old.fix, neu.fix));
+    }
+
+    /** Den s jednou opravou navíc. */
+    static Day fixed(Day rec, Map<String, Object> f) { Day[] l = layers(rec); return build(l[0], l[1], fixes(rec.fix, Collections.singletonList(f))); }
 
     static Map<String, Object> summary(int d, Day rec) {
         long a = (long) d * DAY, z = a + DAY;
         double km = 0;
         Map<String, Object> modes = new LinkedHashMap<>();
-        List<Object> visits = new ArrayList<>();
+        List<Object> visits = new ArrayList<>(), ask = new ArrayList<>();
         for (Map<String, Object> g : rec.segs) {
             long s = Math.max(a, l(g, "s")), e = Math.min(z, l(g, "e"));
             if (e <= s) continue;
@@ -434,15 +592,18 @@ final class Geo {
                 String mo = g.get("m") == null ? "other" : Json.str(g.get("m"));
                 List<Object> m = Json.list(modes.get(mo));
                 modes.put(mo, m.isEmpty() ? Json.arr(round(k, 3), e - s) : Json.arr(round(Json.num(m.get(0)) + k, 3), Json.lng(m.get(1)) + e - s));
+                if (on(g.get("q")) && l(g, "s") >= a) { Map<String, Object> q = new LinkedHashMap<>(); for (String f : new String[]{"s", "e", "la", "lo", "la2", "lo2", "m", "km"}) q.put(f, g.get(f)); ask.add(q); }
             } else {
                 Map<String, Object> v = new LinkedHashMap<>();
-                for (String f : new String[]{"la", "lo", "pid", "nm", "ad", "ty", "g"}) if (g.get(f) != null) v.put(f, g.get(f));
+                for (String f : new String[]{"la", "lo", "pid", "nm", "ad", "ty", "g", "t", "u", "q", "sub"}) if (on(g.get(f))) v.put(f, g.get(f));
                 v.put("s", s);
                 v.put("e", e);
                 visits.add(v);
             }
         }
-        return Json.obj("km", round(km, 2), "m", modes, "v", visits, "p", (long) rec.pts.size());
+        Map<String, Object> r = Json.obj("km", round(km, 2), "m", modes, "v", visits, "p", (long) rec.pts.size());
+        if (!ask.isEmpty()) r.put("q", ask);
+        return r;
     }
 
     /** Trasa dne; i = pořadí úseku, -1 = mezera vyplněná jen body. */

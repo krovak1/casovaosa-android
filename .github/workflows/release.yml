@@ -31,13 +31,23 @@ jobs:
           cp app/build/outputs/apk/debug/app-debug.apk debug.apk
       - uses: actions/upload-artifact@v4
         with: { name: apk, path: dist/*.apk }
+      # totéž APK sestavené bez Android SDK, viz scripts/apk-bez-sdk.sh
+      - name: Sestavení bez SDK
+        continue-on-error: true
+        run: |
+          sudo apt-get update -q && sudo apt-get install -y -q aapt apksigner zipalign dalvik-exchange libandroid-23-java >/dev/null
+          keytool -genkeypair -keystore "$RUNNER_TEMP/z.jks" -storepass zkouska -alias z -keyalg RSA -dname CN=z 2>/dev/null
+          mv dist hotovo
+          KEYSTORE_FILE="$RUNNER_TEMP/z.jks" KEYSTORE_PASSWORD=zkouska KEY_ALIAS=z bash scripts/apk-bez-sdk.sh
+          cp dist/*.apk bez-sdk.apk
       - uses: actions/upload-artifact@v4
-        with: { name: debug, path: debug.apk, retention-days: 3 }
+        with: { name: debug, path: "*.apk", retention-days: 3 }
   emulator:
     needs: apk
     runs-on: ubuntu-latest
-    timeout-minutes: 30
-    strategy: { fail-fast: false, matrix: { api: [34, 31] } }
+    timeout-minutes: 40
+    strategy: { fail-fast: false, matrix: { include: [{ api: 34, apk: debug.apk }, { api: 34, apk: bez-sdk.apk }, { api: 31, apk: debug.apk }] } }
+    env: { APK: "${{ matrix.apk }}" }
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
@@ -57,7 +67,7 @@ jobs:
           script: bash scripts/emulator.sh
       - uses: actions/upload-artifact@v4
         if: always()
-        with: { name: "snimek-${{ matrix.api }}", path: "shot.png" }
+        with: { name: "snimek-${{ matrix.api }}-${{ matrix.apk }}", path: "shot.png" }
   release:
     needs: [apk, emulator]
     # bez vlastního klíče se APK nepřikládá: ladicí podpis je pokaždé jiný a aktualizace by nešla nainstalovat
