@@ -32,7 +32,17 @@ sed -i -E 's#@Override (public boolean (onRenderProcessGone|shouldOverrideUrlLoa
 javac --release 8 -Xlint:-options -nowarn -encoding UTF-8 -cp "$JAR:$B/stub" -d "$B/cls" $(find "$B/gen" -name '*.java') "$B"/src/*.java
 dalvik-exchange --dex --min-sdk-version="$MIN" --output="$B/dex/classes.dex" "$B/cls"
 (cd "$B/dex" && aapt add "$B/a.apk" classes.dex >/dev/null)
-zipalign -f 4 "$B/a.apk" "$B/b.apk"
+# aapt nechává v hlavičkách výplň, se kterou zipalign z Ubuntu občas zarovná špatně; přebalit bez ní
+python3 - "$B/a.apk" "$B/c.apk" <<'PY'
+import sys, zipfile
+with zipfile.ZipFile(sys.argv[1]) as a, zipfile.ZipFile(sys.argv[2], "w") as c:
+    for i in a.infolist():
+        n = zipfile.ZipInfo(i.filename, (1980, 1, 1, 0, 0, 0))
+        n.compress_type = i.compress_type
+        c.writestr(n, a.read(i))
+PY
+zipalign -f 4 "$B/c.apk" "$B/b.apk"
+zipalign -c 4 "$B/b.apk"
 (umask 077; printf "%s\n" "$KEYSTORE_PASSWORD" > "$B/pw")
 OUT="dist/CasovaOsa-$VER.apk"
 apksigner sign --ks "$KEYSTORE_FILE" --ks-pass "file:$B/pw" --ks-key-alias "$KEY_ALIAS" --min-sdk-version "$MIN" --out "$OUT" "$B/b.apk"
