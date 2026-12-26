@@ -15,6 +15,7 @@ public final class Pocitac {
     static List<Core.Src> files = new ArrayList<>();
     static File saved;
     static boolean on_;
+    static Core core_;
 
     public static void main(String[] a) throws Exception {
         if (a.length > 2) { Cloud.OneDrive.GRAPH = "http://" + a[2] + "/graph"; Cloud.OneDrive.AUTH = "http://" + a[2] + "/ms"; Cloud.PCloud.SCHEME = "http"; Names.URL = "http://" + a[2] + "/nominatim"; Core.WIKI = "http://" + a[2] + "/wiki"; Core.OVERPASS = new String[]{"http://127.0.0.1:1/x", "http://" + a[2] + "/overpass"}; Names.FAST = 20; Names.SLOW = a.length > 3 ? 300 : 60; }
@@ -29,12 +30,13 @@ public final class Pocitac {
             public void theme(String n) { }
             public byte[] shrink(byte[] b, int s) { return new byte[]{(byte) 255, (byte) 216, (byte) 255, 'm'}; }
             public void busy(boolean on) { }
-            public void follow(boolean on) { on_ = on; }
+            public void follow(boolean on) { on_ = on; try { core_.conf.set("follow", on); } catch (Exception e) { throw new RuntimeException(e); } }
             public Map<String, Object> followState() { return Json.obj("on", on_, "run", on_, "fine", on_, "always", on_, "battery", false, "gps", true); }
             public void waitBack(AtomicBoolean c) { }
             public String webLogin(String u) { try { HttpURLConnection c = (HttpURLConnection) new URL(u).openConnection(); c.setInstanceFollowRedirects(false); return c.getHeaderField("Location"); } catch (IOException e) { return null; } }
             public void open(String u) { System.err.println("OPEN " + u); }
         }, Jdbc.OPEN, new File(dir, "data"), new File(dir, "cache"), "test");
+        core_ = core;
         final Path web = Paths.get(a[1]);
         HttpServer s = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         s.setExecutor(Executors.newCachedThreadPool());

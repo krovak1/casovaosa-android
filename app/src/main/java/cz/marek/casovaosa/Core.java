@@ -292,6 +292,7 @@ final class Core {
                 autosync(20);
                 return null;
             }
+            case "now": return Json.yes(conf.load().get("follow")) && !Json.yes(db.get("demo")) ? track.here() : null;
             case "near": return near(Json.num(a.get("la")), Json.num(a.get("lo")));
             case "wiki": return wiki(a);
             case "name": db.name(s(a, "key"), Json.num(a.get("la")), Json.num(a.get("lo")), (String) a.get("name"), null); autosync(20); return null;

@@ -127,6 +127,15 @@ final class Track {
 
     synchronized boolean moving() { return moving; }
 
+    /** Kde je telefon teď; null = ještě žádná poloha. Čas je místní, stejně jako v historii. */
+    synchronized Map<String, Object> here() {
+        if (!anchor) return null;
+        boolean go = moving && !probe;
+        P p = go && !recent.isEmpty() ? recent.get(recent.size() - 1) : null;
+        long t = p != null ? p.t : Math.max(lastAny, lastSaved);
+        return Json.obj("go", go, "la", p != null ? p.la : ala, "lo", p != null ? p.lo : alo, "w", t + Geo.localOff(t));
+    }
+
     // ---------------------------------------------------------------- skládání dne
     /** Přepíše poslední dva dny podle nasbíraných bodů. Vrací true, když se něco změnilo. */
     synchronized boolean build(long t) {

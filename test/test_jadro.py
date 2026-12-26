@@ -292,6 +292,11 @@ def test_sledovani():
             assert ph("day", d=d0 + k)["segs"][1]["m"] == "bus"
         if k == 2:
             assert car["m"] == "bus" and "q" not in car, car
+    assert ph("now") is None, "bez zapnutého sledování se poloha neukazuje"
+    ph("follow", on=True)
+    now = ph("now")
+    assert not now["go"] and geo.dist(now["la"], now["lo"], *HOME) < .08 and abs(now["w"] - (d0 + 3) * geo.DAY) < 700, now
+    ph("follow", on=False)
     print("  GPS zapnutá denně (h):", [round(x, 1) for x in use], "z toho opravdu v pohybu asi 1.3 h")
     assert max(use) < 2.2, use
     # export z Googlu ke stejným dnům: v telefonu i na počítači vyjde totéž a nic není dvakrát

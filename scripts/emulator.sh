@@ -86,6 +86,8 @@ sleep 4
 tap "Zpět"
 tap "Den"
 has "Autem\|Na kole\|Pěšky"
+tap "Domů"
+has "Nyní se nacházíte"
 shot
 adb logcat -d > log.txt
 if spadla; then exit 1; fi
