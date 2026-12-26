@@ -9,7 +9,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
-/** Malý JSON: čte i po částech, takže export o stovkách MB nemusí být celý v paměti. Objekt = Map, pole = List, čísla = Long nebo Double. */
+/** Malý JSON: čte i po částech, takže export o stovkách MB nemusí být celý v paměti. Objekt = Map, pole = List, čísla = Long, Double, nebo BigInteger, když se do Long nevejdou. */
 final class Json {
     static final class Bad extends IOException {
         Bad(String m) { super(m); }
@@ -139,11 +139,14 @@ final class Json {
             if (s.equals("false")) return Boolean.FALSE;
             if (s.equals("null")) return null;
             try {
-                if (s.indexOf('.') < 0 && s.indexOf('e') < 0 && s.indexOf('E') < 0) return Long.valueOf(s);
+                if (s.indexOf('.') < 0 && s.indexOf('e') < 0 && s.indexOf('E') < 0) return s.length() < 19 ? (Object) Long.valueOf(s) : big(s);
                 return Double.valueOf(s);
             } catch (NumberFormatException e) { throw new Bad("Neplatná hodnota"); }
         } finally { depth--; }
     }
+
+    /** pCloud posílá otisky souborů jako 64bitová čísla bez znaménka, ta se do long nevejdou. */
+    private static Object big(String s) { java.math.BigInteger b = new java.math.BigInteger(s); return b.bitLength() < 64 ? (Object) b.longValue() : b; }
 
     private String string() throws IOException {
         need('"');
