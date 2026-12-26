@@ -318,6 +318,7 @@ final class Core {
                     if (c instanceof Cloud.Dav) ((Cloud.Dav) c).login(s(a, "url"), s(a, "user"), s(a, "password"));
                     else if (c instanceof Cloud.OneDrive) ((Cloud.OneDrive) c).login(app, host, cancel);
                     else ((Cloud.PCloud) c).login(app, host, cancel);
+                    if (s(conf.load(), "autosync").isEmpty()) { conf.set("autosync", c.id); autosync(5); }      // první připojený cloud je výchozí, dokud si uživatel nevybere jiný
                     return c.title + " je připojený. Teď vyberte složku s databází.";
                 } });
             }
@@ -343,7 +344,7 @@ final class Core {
             case "sync": { final String sid = cloud(a).id; return start("sync", false, new Work() { public String run(Map<String, Object> j) throws IOException { return sync(sid); } }); }
             case "set":
                 if (a.get("theme") != null) { conf.set("theme", s(a, "theme")); host.theme(s(a, "theme")); }
-                if (a.get("autosync") != null) { conf.set("autosync", s(a, "autosync")); autosync(1); }
+                if (a.get("autosync") != null) { conf.set("autosync", s(a, "autosync")); autosync(2); }
                 if (a.get("names") != null) conf.set("names", Json.yes(a.get("names")));
                 if (a.get("hint") != null) conf.set("hint", Json.yes(a.get("hint")));
                 if (a.get("wiki") != null) conf.set("wiki", Json.yes(a.get("wiki")));
