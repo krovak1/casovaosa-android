@@ -72,6 +72,12 @@ public final class MainActivity extends Activity {
         web.addJavascriptInterface(new Bridge(), "Native");
         web.setWebViewClient(new Client());
         setContentView(web, new ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        // Android 15+ kreslí i pod lištami, obsah proto odsadíme
+        if (android.os.Build.VERSION.SDK_INT >= 35) ((View) web.getParent()).setOnApplyWindowInsetsListener((v, w) -> {
+            android.graphics.Insets o = w.getInsets(android.view.WindowInsets.Type.systemBars() | android.view.WindowInsets.Type.displayCutout() | android.view.WindowInsets.Type.ime());
+            v.setPadding(o.left, o.top, o.right, o.bottom);
+            return android.view.WindowInsets.CONSUMED;
+        });
         bars(Json.str(App.core.conf.load().get("theme")));
         web.loadUrl(BASE + "index.html");
         App.core.autosync(3);

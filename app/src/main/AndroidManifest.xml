@@ -29,7 +29,7 @@
     </queries>
 
     <!-- cleartext: server v domácí síti bývá jen na http; přes http na internet aplikace přihlášení nepustí -->
-    <application
+    <application android:enableOnBackInvokedCallback="false"
         android:name=".App"
         android:allowBackup="false"
         android:icon="@mipmap/ic_launcher"
