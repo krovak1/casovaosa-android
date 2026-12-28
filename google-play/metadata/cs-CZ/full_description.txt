@@ -1,0 +1,10 @@
+Deník míst, který patří jen vám. Ukáže, kde jste byli den po dni, na mapě a s vašimi fotkami.
+
+• Den, rok, místa, fotky a statistiky
+• Načte export Časové osy ze souboru Timeline.json
+• Zaznamenávání polohy i při zavřené aplikaci, když ho zapnete
+• Databáze ve vašem OneDrivu, pCloudu nebo na vlastním serveru
+• Společná s programem pro počítač
+• Mapy OpenStreetMap, žádný účet u autora aplikace
+
+Aplikace je zdarma, bez reklam a nákupů. Zdrojový kód: github.com/krovak1/casovaosa-android
